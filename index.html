@@ -129,7 +129,11 @@
     <!-- hero target -->
     <section class="hero">
       <div class="heroL">
-        <div class="heroLab" id="heroLab">Today's target</div>
+        <div class="heroNavRow">
+          <button class="heroNav" id="hPrev" aria-label="Previous period">‹</button>
+          <div class="heroLab" id="heroLab">Today's target</div>
+          <button class="heroNav" id="hNext" aria-label="Next period" disabled>›</button>
+        </div>
         <div class="heroAmt"><span id="heroVal">€0</span><span class="heroOf"> / <span id="heroTgt">€200</span></span></div>
         <div class="heroDone" id="heroDone">0% completed</div>
         <div class="heroBar"><i id="heroBar"></i></div>

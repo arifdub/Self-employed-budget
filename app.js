@@ -170,6 +170,7 @@ const state = {
   targets: { day: 200, week: 1200, month: 4800 },
   entries: [],
   period: 'day',
+  hOffset: 0,
   rperiod: 'day',
   rOffset: 0,
   // Inline rather than calling addDays(): the helpers are declared further down
@@ -453,19 +454,22 @@ function render(flash) {
   $('hDate').textContent = now.toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'short' });
 
   const P = state.period;
-  const inc = total(bucket('income', P));
-  const biz = total(bucket('business', P));
-  const per = total(bucket('personal', P));
+  const ref = homeRefDate();
+  const inc = total(bucket('income', P, ref));
+  const biz = total(bucket('business', P, ref));
+  const per = total(bucket('personal', P, ref));
   const expenses = biz + per;
   const net = inc - biz;                 // business net — the taxable figure
   const pocket = inc - expenses;         // what actually stays
   const tgt = state.targets[P];
-  const label = P === 'day' ? 'Today' : P === 'week' ? 'This week' : 'This month';
+  const label = periodTitle(P, ref, state.hOffset);
 
   /* ---- hero ---- */
   const pct = tgt ? Math.min(inc / tgt, 1) : 0;
   const pctN = tgt ? Math.round(inc / tgt * 100) : 0;
-  $('heroLab').textContent = (P === 'day' ? "Today's" : P === 'week' ? "This week's" : "This month's") + ' target';
+  $('heroLab').textContent = (state.hOffset || 0) <= 1 ? label + "'s target" : label;
+  $('hPrev').setAttribute('aria-label', 'Previous ' + P);
+  $('hNext').disabled = !state.hOffset;
   $('heroVal').textContent = money(inc);
   $('heroTgt').textContent = money(tgt);
   $('heroDone').textContent = inc >= tgt ? 'Target reached' : pctN + '% completed';
@@ -627,12 +631,69 @@ function offsetForDate(p, d) {
   return now.getFullYear() - d.getFullYear();
 }
 
-function periodTitle(p, ref) {
-  const o = state.rOffset || 0;
+function periodTitle(p, ref, offset) {
+  const o = offset !== undefined ? offset : (state.rOffset || 0);
   if (o === 0) return p === 'day' ? 'Today' : p === 'week' ? 'This week' : p === 'month' ? 'This month' : 'This year';
   if (o === 1) return p === 'day' ? 'Yesterday' : 'Last ' + p;
   return rangeLabel(p, ref);
 }
+
+/* ---------- home screen period navigation ----------
+   hOffset counts periods back from now, same idea as Reports' rOffset but
+   kept separate since the two screens can be looking at different periods
+   at once. Swiping the hero card (or tapping the arrows either side of its
+   label) steps it; switching Day/Week/Month tabs snaps back to the current
+   one rather than carrying a stale offset into a different period length. */
+function homeRefDate() {
+  const o = state.hOffset || 0, now = new Date();
+  if (state.period === 'day')   return addDays(startOfDay(now), -o);
+  if (state.period === 'week')  return addDays(startOfWeek(now), -7 * o);
+  return new Date(now.getFullYear(), now.getMonth() - o, 1); // month
+}
+
+function stepHome(delta) {
+  const next = (state.hOffset || 0) + delta;
+  if (next < 0) return;
+  state.hOffset = next;
+  render();
+}
+
+$('hPrev').onclick = () => stepHome(1);
+$('hNext').onclick = () => stepHome(-1);
+
+/* Swiping the hero card left steps back a period (older), right steps
+   forward (newer, clamped at "now" by stepHome itself). Axis-locked so a
+   vertical scroll through the card never gets mistaken for a swipe. */
+(function enableHeroSwipe() {
+  const el = document.querySelector('.hero');
+  if (!el) return;
+  let startX = 0, startY = 0, axis = null, active = false;
+
+  el.addEventListener('touchstart', ev => {
+    if (ev.touches.length !== 1) { active = false; return; }
+    const t = ev.touches[0];
+    startX = t.clientX; startY = t.clientY; axis = null; active = true;
+  }, { passive: true });
+
+  el.addEventListener('touchmove', ev => {
+    if (!active) return;
+    const t = ev.touches[0];
+    const dx = t.clientX - startX, dy = t.clientY - startY;
+    if (axis === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8))
+      axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    if (axis === 'x') ev.preventDefault();          // own the gesture, stop the page scrolling sideways
+  }, { passive: false });
+
+  el.addEventListener('touchend', ev => {
+    if (!active) return;
+    active = false;
+    if (axis !== 'x') return;
+    const t = ev.changedTouches[0];
+    const dx = t.clientX - startX;
+    if (Math.abs(dx) < 50) return;
+    if (dx < 0) stepHome(1); else stepHome(-1);
+  });
+})();
 
 
 /* ---------- custom date range ----------
@@ -1944,6 +2005,7 @@ document.querySelectorAll('.nb').forEach(b => b.onclick = () => {
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   state.period = b.dataset.p;
+  state.hOffset = 0;
   document.querySelectorAll('#tabs button').forEach(x => x.setAttribute('aria-pressed', x === b));
   render();
 });
