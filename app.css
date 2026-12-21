@@ -613,7 +613,8 @@ html[data-skin="day"] .stat.net{background:linear-gradient(160deg, rgba(37,99,23
 @supports not (background: color-mix(in srgb, red 10%, blue)){ .statIcon{background:var(--surf2)} }
 
 .statName{font-size:12px;font-weight:700;color:var(--txt);opacity:.85;line-height:1.2;
-  max-width:100%;overflow-wrap:break-word;hyphens:none}
+  max-width:100%;overflow-wrap:break-word;hyphens:none;
+  min-height:28.8px;display:flex;align-items:center;justify-content:center}
 .statVal{font-size:19px;font-weight:800;letter-spacing:-.035em;font-variant-numeric:tabular-nums;
   line-height:1.1;white-space:nowrap;max-width:100%}
 .statMeta{font-size:11px;font-weight:600;color:var(--txt);opacity:.6;line-height:1.2}
