@@ -85,11 +85,13 @@ html[data-skin="day"] .avatar{background:var(--acc);color:#fff}
 .body::-webkit-scrollbar{width:0}
 
 /* tabs */
-.tabs{display:flex;gap:4px;background:var(--surf);border:1px solid var(--line);border-radius:13px;padding:4px;margin:10px 0 4px}
+.tabs{display:flex;gap:4px;background:var(--surf);border:1px solid var(--line);border-radius:999px;padding:5px;margin:10px 0 4px}
 .tabs button{flex:1;background:none;border:0;cursor:pointer;color:var(--mut);font-family:var(--dspl);
-  font-size:12.5px;letter-spacing:.13em;text-transform:uppercase;font-weight:700;padding:10px 2px;border-radius:9px}
+  font-size:12.5px;letter-spacing:.13em;text-transform:uppercase;font-weight:700;padding:10px 2px;border-radius:999px;
+  transition:background .2s ease, color .2s ease, box-shadow .2s ease}
 html[data-skin="day"] .tabs button{font-family:var(--body);font-size:11.5px;letter-spacing:.03em}
-.tabs button[aria-pressed="true"]{background:var(--acc);color:var(--on-acc)}
+.tabs button[aria-pressed="true"]{background:var(--acc);color:var(--on-acc);box-shadow:0 6px 16px -8px rgba(255,176,32,.6)}
+html[data-skin="day"] .tabs button[aria-pressed="true"]{box-shadow:0 6px 16px -8px rgba(109,40,217,.5)}
 
 /* gauge */
 .gauge{position:relative;display:grid;place-items:center;margin-top:2px}
@@ -230,10 +232,12 @@ html[data-skin="day"] .swipe-row{background:var(--surf)}
 html[data-skin="day"] .nb{font-family:var(--body);letter-spacing:.02em;font-size:10.5px}
 .nb.on{color:var(--acc)}
 .nb i{font-style:normal;font-size:16px}
-.fab{width:52px;height:52px;border:0;cursor:pointer;display:grid;place-items:center;font-size:25px;
-  background:var(--acc);color:var(--on-acc);border-radius:17px;transform:translateY(-9px);transition:transform .18s}
-html[data-skin="day"] .fab{border-radius:50%}
-.fab:active{transform:translateY(-6px)}
+.fab{width:56px;height:56px;border:0;cursor:pointer;display:grid;place-items:center;font-size:25px;
+  background:linear-gradient(160deg,#FFD874,var(--acc));color:var(--on-acc);border-radius:50%;
+  transform:translateY(-11px);transition:transform .18s, box-shadow .18s;
+  box-shadow:0 10px 24px -8px rgba(255,176,32,.65), 0 0 0 5px var(--bg)}
+html[data-skin="day"] .fab{box-shadow:0 10px 24px -8px rgba(109,40,217,.6), 0 0 0 5px var(--bg)}
+.fab:active{transform:translateY(-8px)}
 
 button:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 
@@ -540,53 +544,73 @@ body{font-weight:500}
 .c-per{color:var(--c-per)} .c-pkt{color:var(--c-pkt)}
 
 /* hero */
-.hero{display:flex;gap:12px;align-items:center;margin-top:8px;padding:12px 13px 11px;
-  border-radius:20px;border:1px solid var(--line);
+.hero{display:flex;gap:12px;align-items:center;margin-top:8px;padding:14px 15px 13px;
+  border-radius:22px;border:1px solid rgba(255,255,255,.08);position:relative;overflow:hidden;
+  box-shadow:0 14px 32px -16px rgba(109,40,217,.45);
   background:
-    radial-gradient(120% 140% at 100% 0%, rgba(255,176,32,.16) 0%, transparent 58%),
-    linear-gradient(160deg, var(--surf) 0%, var(--bg) 100%)}
+    radial-gradient(130% 160% at 100% 0%, rgba(255,176,32,.30) 0%, transparent 55%),
+    radial-gradient(120% 140% at 0% 100%, rgba(109,40,217,.35) 0%, transparent 60%),
+    linear-gradient(160deg, #2b2560 0%, #121a2f 55%, #0c1322 100%)}
+html[data-skin="day"] .hero{
+  box-shadow:0 14px 32px -18px rgba(109,40,217,.3);
+  background:
+    radial-gradient(130% 160% at 100% 0%, rgba(255,176,32,.22) 0%, transparent 55%),
+    radial-gradient(120% 140% at 0% 100%, rgba(109,40,217,.20) 0%, transparent 60%),
+    linear-gradient(160deg, #3b2f78 0%, #6d28d9 100%)}
+.hero *{position:relative;z-index:1}
 .heroL{flex:1;min-width:0}
 .heroNavRow{display:flex;align-items:center;gap:6px}
-.heroLab{font-size:12.5px;font-weight:700;color:var(--mut);flex:1;min-width:0;
+.heroLab{font-size:12.5px;font-weight:700;color:rgba(255,255,255,.85);flex:1;min-width:0;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
-.heroNav{flex:0 0 auto;background:none;border:0;color:var(--acc);font-size:16px;font-weight:800;
-  cursor:pointer;padding:2px 4px;line-height:1;font-family:inherit}
-.heroNav[disabled]{color:var(--dim);cursor:default}
-.heroAmt{margin-top:4px;font-size:32px;font-weight:800;letter-spacing:-.04em;color:var(--acc);
-  font-variant-numeric:tabular-nums;line-height:1.05}
-.heroOf{font-size:17px;color:var(--mut);font-weight:700;letter-spacing:-.02em}
-.heroDone{margin-top:5px;font-size:12.5px;font-weight:700;color:var(--c-inc)}
-.heroDone.hit{color:var(--acc)}
-.heroBar{height:8px;border-radius:99px;background:var(--surf2);margin-top:11px;overflow:hidden}
-.heroBar i{display:block;height:100%;border-radius:99px;background:var(--acc);
+.heroLab::before{content:'🎯 '}
+.heroNav{flex:0 0 auto;background:rgba(255,255,255,.12);border:0;color:#FFD874;font-size:15px;font-weight:800;
+  cursor:pointer;padding:3px 9px;line-height:1.4;font-family:inherit;border-radius:9px}
+.heroNav[disabled]{color:rgba(255,255,255,.35);cursor:default;background:rgba(255,255,255,.05)}
+.heroAmt{margin-top:6px;font-size:32px;font-weight:800;letter-spacing:-.04em;color:#FFD874;
+  font-variant-numeric:tabular-nums;line-height:1.05;text-shadow:0 2px 14px rgba(255,176,32,.35)}
+.heroOf{font-size:17px;color:rgba(255,255,255,.65);font-weight:700;letter-spacing:-.02em}
+.heroDone{margin-top:5px;font-size:12.5px;font-weight:700;color:#5FE8B0}
+.heroDone.hit{color:#FFD874}
+.heroBar{height:8px;border-radius:99px;background:rgba(255,255,255,.14);margin-top:11px;overflow:hidden}
+.heroBar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#FFB020,#FFD874);
   transition:width .55s cubic-bezier(.2,.8,.2,1)}
-.heroFoot{display:flex;justify-content:space-between;gap:8px;margin-top:9px;font-size:12px;color:var(--mut);font-weight:600}
-.heroFoot b{color:var(--c-inc);font-weight:800}
+.heroFoot{display:flex;justify-content:space-between;gap:8px;margin-top:9px;font-size:12px;color:rgba(255,255,255,.6);font-weight:600}
+.heroFoot b{color:#5FE8B0;font-weight:800}
 
 .heroR{position:relative;width:104px;height:104px;flex:0 0 auto}
 .heroR svg{width:100%;height:100%;display:block}
-.ringTrack{fill:none;stroke:var(--surf2);stroke-width:11}
-.ringFill{fill:none;stroke:var(--acc);stroke-width:11;stroke-linecap:round;
+.ringTrack{fill:none;stroke:rgba(255,255,255,.14);stroke-width:11}
+.ringFill{fill:none;stroke:#FFD874;stroke-width:11;stroke-linecap:round;
   transition:stroke-dasharray .6s cubic-bezier(.2,.8,.2,1)}
 .ringMid{position:absolute;inset:0;display:grid;place-content:center;text-align:center}
-.ringPct{font-size:22px;font-weight:800;letter-spacing:-.03em;color:var(--txt);font-variant-numeric:tabular-nums}
-.ringSub{font-size:9.5px;font-weight:700;color:var(--mut);margin-top:1px}
+.ringPct{font-size:22px;font-weight:800;letter-spacing:-.03em;color:#fff;font-variant-numeric:tabular-nums}
+.ringSub{font-size:9.5px;font-weight:700;color:rgba(255,255,255,.6);margin-top:1px}
 
 /* stat cards */
 /* Flex rather than grid. Grid stretching was being overridden somewhere and the
    middle card kept centring itself in the row instead of filling it; a flex row
    with equal basis and explicit stretch leaves nothing to interpret. */
 .stats{display:flex;gap:8px;margin-top:9px;align-items:stretch}
-.stat{flex:1 1 0;min-width:0;height:106px;
-  border-radius:16px;border:1px solid transparent;padding:10px 7px;
+.stat{flex:1 1 0;min-width:0;height:118px;
+  border-radius:18px;border:1px solid transparent;padding:10px 7px;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
   text-align:center;overflow:hidden;box-sizing:border-box}
-.stat.inc{background:rgba(52,211,153,.13);  border-color:rgba(52,211,153,.30)}
-.stat.exp{background:rgba(251,113,133,.13); border-color:rgba(251,113,133,.30)}
-.stat.net{background:rgba(96,165,250,.13);  border-color:rgba(96,165,250,.30)}
-html[data-skin="day"] .stat.inc{background:rgba(5,150,105,.10);  border-color:rgba(5,150,105,.24)}
-html[data-skin="day"] .stat.exp{background:rgba(225,29,72,.10);  border-color:rgba(225,29,72,.24)}
-html[data-skin="day"] .stat.net{background:rgba(37,99,235,.10);  border-color:rgba(37,99,235,.24)}
+.stat.inc{background:linear-gradient(160deg, rgba(52,211,153,.30), rgba(52,211,153,.07));
+  border-color:rgba(52,211,153,.35); box-shadow:0 10px 22px -16px rgba(52,211,153,.6)}
+.stat.exp{background:linear-gradient(160deg, rgba(251,113,133,.30), rgba(251,113,133,.07));
+  border-color:rgba(251,113,133,.35); box-shadow:0 10px 22px -16px rgba(251,113,133,.6)}
+.stat.net{background:linear-gradient(160deg, rgba(96,165,250,.30), rgba(96,165,250,.07));
+  border-color:rgba(96,165,250,.35); box-shadow:0 10px 22px -16px rgba(96,165,250,.6)}
+html[data-skin="day"] .stat.inc{background:linear-gradient(160deg, rgba(5,150,105,.20), rgba(5,150,105,.05));  border-color:rgba(5,150,105,.28)}
+html[data-skin="day"] .stat.exp{background:linear-gradient(160deg, rgba(225,29,72,.20), rgba(225,29,72,.05));  border-color:rgba(225,29,72,.28)}
+html[data-skin="day"] .stat.net{background:linear-gradient(160deg, rgba(37,99,235,.20), rgba(37,99,235,.05));  border-color:rgba(37,99,235,.28)}
+
+.statIcon{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;
+  background:color-mix(in srgb, currentColor 22%, transparent)}
+.stat.inc .statIcon{color:var(--c-inc)}
+.stat.exp .statIcon{color:var(--c-biz)}
+.stat.net .statIcon{color:var(--c-per)}
+@supports not (background: color-mix(in srgb, red 10%, blue)){ .statIcon{background:var(--surf2)} }
 
 .statName{font-size:12px;font-weight:700;color:var(--txt);opacity:.85;line-height:1.2;
   max-width:100%;overflow-wrap:break-word;hyphens:none}
@@ -623,8 +647,9 @@ html[data-skin="day"] .stat.net{background:rgba(37,99,235,.10);  border-color:rg
 .qacts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
 .qact{background:var(--surf);border:1px solid var(--line);border-radius:16px;padding:9px 4px 8px;
   cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:7px;font-family:var(--body)}
-.qicon{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:17px;
-  background:color-mix(in srgb, currentColor 18%, transparent)}
+.qicon{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-size:17px;
+  background:color-mix(in srgb, currentColor 26%, transparent);
+  box-shadow:0 6px 14px -8px color-mix(in srgb, currentColor 70%, transparent)}
 .qlab{font-size:10.5px;font-weight:700;color:var(--mut);line-height:1.2;text-align:center}
 @supports not (background: color-mix(in srgb, red 10%, blue)){ .qicon{background:var(--surf2)} }
 
