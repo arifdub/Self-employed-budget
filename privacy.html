@@ -41,7 +41,7 @@
   <div class="wrap">
     <a class="back" href="/">&larr; Back to SE Budget</a>
     <h1>Privacy Policy</h1>
-    <p class="updated">Effective 19 November 2026</p>
+    <p class="updated">Effective 21 December 2026</p>
 
     <p>SE Budget ("the app") helps self-employed people track income, business costs and home costs. This page explains what information the app collects, why, and how you can remove it.</p>
 
@@ -71,10 +71,22 @@
     </ul>
     <p>You can change your mind at any time by clearing this site's browser storage (or your browser's site data for sebudget.com), which resets the choice and asks again on your next visit.</p>
 
+    <h2>Backups (optional, off by default)</h2>
+    <p>Settings → Backup &amp; restore lets you download a backup file of your entries, categories, recurring rules and targets to keep yourself — that file never touches our servers, it's generated and saved entirely on your own device. If you're signed in, you can also save a snapshot to your account ("cloud backups") so it can be restored on another device — these are stored in the same database as your entries, protected by the same per-account access rule described below, and you can delete any of them at any time.</p>
+
+    <h2>Google Sheets sync (optional, off by default)</h2>
+    <p>Settings → Google Sheets sync lets you connect a Google Sheet, created in your own Google Drive, that your entries are copied to automatically. If you choose to connect it:</p>
+    <ul>
+      <li>Google asks you directly to approve access to create and edit that one spreadsheet — we never see your Google password, and the access is limited to spreadsheets, not your wider Drive or Gmail.</li>
+      <li>Your entry data (type, category, amount, payment method and date) is written to that sheet, which lives in your own Google account under your control — you can view, edit, share or delete it there like any other file of yours.</li>
+      <li>The long-lived token that lets this keep working is stored only on our server, never sent to or readable from the browser, and used solely to keep that one sheet in sync.</li>
+      <li>Disconnecting (Settings → Google Sheets sync → Disconnect) stops the sync and deletes that token from our server; it does not delete the spreadsheet itself, which stays yours.</li>
+    </ul>
+
     <h2>Who else sees this data</h2>
     <ul>
-      <li><strong>Supabase</strong> — hosts the account sign-in system and the database that stores your entries and settings, if you're signed in, and the anonymous visit counter described above.</li>
-      <li><strong>Google</strong> — only if you choose to sign in with a Google account, or if you allow the optional analytics described above.</li>
+      <li><strong>Supabase</strong> — hosts the account sign-in system and the database that stores your entries, settings and any cloud backups, if you're signed in, and the anonymous visit counter described above.</li>
+      <li><strong>Google</strong> — if you choose to sign in with a Google account, allow the optional analytics described above, or connect Google Sheets sync as described above.</li>
       <li><strong>Resend</strong> — only used to deliver a feedback message you choose to send, as described above.</li>
     </ul>
     <p>Your entries and settings are never sold, rented, or shared with any other party, and are never used for advertising.</p>
@@ -87,7 +99,7 @@
       <ul>
         <li>Delete any single entry any time, directly in the app.</li>
         <li>Delete every entry at once with "Delete all entries" in Settings → Danger zone (your targets and theme are kept).</li>
-        <li>Delete your account and every trace of it — your email address and all synced entries and settings — immediately and yourself, with "Delete account…" in Settings → Account → Manage account. No waiting period: this removes it straight away.</li>
+        <li>Delete your account and every trace of it — your email address, all synced entries and settings, any cloud backups, and any stored Google Sheets sync connection — immediately and yourself, with "Delete account…" in Settings → Account → Manage account. No waiting period: this removes it straight away. (Google Sheets sync only stops; the spreadsheet itself, being in your own Google Drive, is yours to keep or delete separately.)</li>
         <li>If you'd rather ask us to do it for you, or the button isn't working, email <a href="mailto:arifdub@gmail.com">arifdub@gmail.com</a> — handled within 30 days at the very most, usually much sooner.</li>
       </ul>
     </div>

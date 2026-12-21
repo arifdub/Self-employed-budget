@@ -18,4 +18,17 @@ window.SEB_CONFIG = {
   // Google Analytics measurement ID, e.g. 'G-XXXXXXXXXX'.
   // Leave empty and no analytics code loads at all.
   // gaMeasurementId: 'G-FBLBZ5VV9Q'
+
+  // Google Sheets sync (Settings -> Google Sheets sync). This is an OAuth
+  // CLIENT ID, which — like the anon key above — is meant to be public; it
+  // only identifies the app to Google, and grants nothing by itself. The
+  // matching CLIENT SECRET never goes in this file: it lives only as a
+  // Supabase edge function secret (GOOGLE_CLIENT_SECRET), alongside
+  // GOOGLE_CLIENT_ID itself.
+  //
+  // From Google Cloud Console: create an OAuth 2.0 Client ID of type
+  // "Web application", add https://sebudget.com as an Authorized
+  // JavaScript origin (no redirect URI needed), and enable the Google
+  // Sheets API for the project.
+  // googleSheetsClientId: 'YOUR-CLIENT-ID.apps.googleusercontent.com'
 };

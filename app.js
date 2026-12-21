@@ -2994,6 +2994,268 @@ $('adminBtn').onclick = openAdminPanel;
 $('closeAdmin').onclick = () => closeSheet('admin');
 $('adminRefresh').onclick = () => loadAdmin(false);
 
+/* ---------- backup & restore ----------
+   Two layers, same snapshot shape underneath: a plain downloadable file
+   (works for everyone, no account needed — just local storage on this
+   device) and cloud-saved snapshots tied to the account (made on one
+   device, restorable on any other you sign in on). */
+function snapshotData() {
+  return {
+    app: 'SE Budget',
+    version: typeof APP_VERSION !== 'undefined' ? APP_VERSION : '',
+    exportedAt: new Date().toISOString(),
+    entries: state.entries.map(e => ({ ...e, at: e.at.toISOString() })),
+    categories, recurring,
+    targets: state.targets, skin: state.skin
+  };
+}
+
+function applyBackup(data) {
+  if (!data || !Array.isArray(data.entries)) {
+    throw new Error("That file doesn't look like an SE Budget backup.");
+  }
+  state.entries = data.entries
+    .map(e => ({ ...e, at: new Date(e.at) }))
+    .filter(e => e.id && e.amt > 0 && !isNaN(e.at));
+
+  if (data.categories && data.categories.income && data.categories.business && data.categories.personal) {
+    categories = data.categories;
+  }
+  if (Array.isArray(data.recurring)) recurring = data.recurring;
+  if (data.targets && data.targets.day > 0) state.targets = data.targets;
+  if (data.skin === 'day' || data.skin === 'night') setSkin(data.skin);
+
+  // Treat the restored set as brand new to this device/account: nothing in
+  // it is a delete waiting to happen, and everything needs pushing so a
+  // signed-in account's cloud copy actually matches what was just restored.
+  tombstones = {};
+  dirty.clear();
+  state.entries.forEach(e => dirty.add(e.id));
+
+  saveEntries(); saveSettings(); saveQueue();
+  drawCats();
+  drawRecurring();
+  render();
+  if ($('ent').classList.contains('up')) renderEntries();
+  if (sb && session) { pushSettings(); syncNow(true); }
+  toast('Backup restored — ' + state.entries.length + ' entries');
+}
+
+$('downloadBackupBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify(snapshotData(), null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'se-budget-backup-' + isoDay(new Date()) + '.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+};
+
+$('restoreFileBtn').onclick = () => $('restoreFileInput').click();
+$('restoreFileInput').addEventListener('change', () => {
+  const file = $('restoreFileInput').files[0];
+  $('restoreFileInput').value = '';
+  if (!file) return;
+  if (!confirm('Restoring this file replaces every entry, category, recurring rule and target currently here. This cannot be undone unless you have another backup. Continue?')) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try { applyBackup(JSON.parse(reader.result)); }
+    catch (err) { toast(err.message || 'Could not read that file'); }
+  };
+  reader.onerror = () => toast('Could not read that file');
+  reader.readAsText(file);
+});
+
+/* ---- cloud backups (signed in only) ---- */
+async function refreshBackupCount() {
+  if (!sb || !session) return;
+  const { count } = await sb.from('backups')
+    .select('id', { count: 'exact', head: true }).eq('user_id', session.user.id);
+  $('backupCount').textContent = count ? count + (count === 1 ? ' backup' : ' backups') : '';
+}
+
+$('createBackupBtn').onclick = async () => {
+  if (!sb || !session) return;
+  $('createBackupBtn').disabled = true;
+  try {
+    const label = new Date().toLocaleString(LOCALE,
+      { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const { error } = await sb.from('backups').insert({
+      user_id: session.user.id, label, entry_count: state.entries.length, data: snapshotData()
+    });
+    if (error) throw error;
+    toast('Backup saved');
+    refreshBackupCount();
+  } catch (err) {
+    toast(err.message || 'Could not save the backup');
+  } finally {
+    $('createBackupBtn').disabled = false;
+  }
+};
+
+async function loadBackupsList() {
+  $('backupsList').innerHTML = '<div class="empty">Loading…</div>';
+  $('backupsErr').textContent = '';
+  try {
+    const { data, error } = await sb.from('backups')
+      .select('id, label, entry_count, created_at')
+      .eq('user_id', session.user.id)
+      .order('created_at', { ascending: false });
+    if (error) throw error;
+    $('backupsList').innerHTML = (data && data.length)
+      ? data.map(b =>
+          '<div class="card" style="margin-bottom:10px;text-align:left">' +
+            '<div class="crow"><span class="clab">' + b.label + '</span>' +
+            '<span class="cval" style="font-size:13px">' + b.entry_count + ' entries</span></div>' +
+            '<button class="save ghost" style="margin:10px 0 0;width:100%" data-restore="' + b.id + '">Restore this backup</button>' +
+            '<button class="save ghost danger" style="margin:8px 0 0;width:100%" data-delete="' + b.id + '">Delete</button>' +
+          '</div>').join('')
+      : '<div class="empty">No backups saved yet</div>';
+  } catch (err) {
+    $('backupsList').innerHTML = '';
+    $('backupsErr').textContent = err.message || 'Could not load backups';
+  }
+}
+
+$('openBackups').onclick = () => {
+  $('backupsModal').classList.add('on');
+  $('backupsModal').setAttribute('aria-hidden', 'false');
+  loadBackupsList();
+};
+const closeBackupsModal = () => {
+  $('backupsModal').classList.remove('on');
+  $('backupsModal').setAttribute('aria-hidden', 'true');
+};
+$('backupsClose').onclick = closeBackupsModal;
+$('backupsModal').onclick = e => { if (e.target === $('backupsModal')) closeBackupsModal(); };
+
+$('backupsList').addEventListener('click', async e => {
+  const restoreBtn = e.target.closest('[data-restore]');
+  const deleteBtn = e.target.closest('[data-delete]');
+  if (restoreBtn) {
+    const id = restoreBtn.dataset.restore;
+    if (!confirm('Restoring this backup replaces every entry, category, recurring rule and target currently on this account. Continue?')) return;
+    try {
+      const { data, error } = await sb.from('backups').select('data').eq('id', id).single();
+      if (error) throw error;
+      applyBackup(data.data);
+      closeBackupsModal();
+    } catch (err) {
+      $('backupsErr').textContent = err.message || 'Could not restore that backup';
+    }
+  } else if (deleteBtn) {
+    const id = deleteBtn.dataset.delete;
+    if (!confirm('Delete this backup? This cannot be undone.')) return;
+    try {
+      const { error } = await sb.from('backups').delete().eq('id', id);
+      if (error) throw error;
+      loadBackupsList();
+      refreshBackupCount();
+    } catch (err) {
+      $('backupsErr').textContent = err.message || 'Could not delete that backup';
+    }
+  }
+});
+
+/* ---------- Google Sheets sync ----------
+   Connecting asks Google (via Google Identity Services, client-side) for a
+   one-time authorization code and hands it to the sheets-connect edge
+   function, which is the only place that ever holds a refresh token — the
+   browser never sees one, only the resulting spreadsheet's URL. After
+   that, every regular sync (see syncNow) opportunistically rewrites the
+   sheet to match, best-effort. */
+function refreshSheetsCard() {
+  const url = state.sheetsUrl;
+  $('sheetsStatus').textContent = url ? 'Connected' : 'Not connected';
+  $('sheetsConnectBtn').style.display = url ? 'none' : '';
+  $('sheetsOpenLink').style.display = url ? '' : 'none';
+  $('sheetsSyncNowBtn').style.display = url ? '' : 'none';
+  $('sheetsDisconnectBtn').style.display = url ? '' : 'none';
+  if (url) $('sheetsOpenLink').href = url;
+  $('sheetsHelp').textContent = url
+    ? 'Every entry backs up to this sheet automatically after it syncs.'
+    : "Connect a Google Sheet and every entry backs up there automatically, alongside your account.";
+}
+
+$('sheetsConnectBtn').onclick = () => {
+  $('sheetsErr').textContent = '';
+  const clientId = (window.SEB_CONFIG || {}).googleSheetsClientId;
+  if (!clientId) { $('sheetsErr').textContent = 'Google Sheets sync is not configured yet.'; return; }
+  if (!sb || !session) { $('sheetsErr').textContent = 'Sign in first.'; return; }
+  if (!window.google || !google.accounts || !google.accounts.oauth2) {
+    $('sheetsErr').textContent = 'Still loading Google sign-in — try again in a moment.';
+    return;
+  }
+
+  $('sheetsConnectBtn').disabled = true;
+  const client = google.accounts.oauth2.initCodeClient({
+    client_id: clientId,
+    scope: 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file',
+    ux_mode: 'popup',
+    access_type: 'offline',
+    prompt: 'consent', // force a refresh_token every time, not only the first connection ever
+    callback: async resp => {
+      if (!resp || !resp.code) {
+        $('sheetsErr').textContent = 'Google did not grant access.';
+        $('sheetsConnectBtn').disabled = false;
+        return;
+      }
+      try {
+        const { data, error } = await sb.functions.invoke('sheets-connect', { body: { code: resp.code } });
+        if (error) throw error;
+        if (!data || !data.ok) throw new Error((data && data.message) || 'Could not connect Google Sheets');
+        state.sheetsUrl = data.url;
+        refreshSheetsCard();
+        toast('Google Sheets connected');
+      } catch (err) {
+        $('sheetsErr').textContent = err.message || 'Could not connect Google Sheets';
+      } finally {
+        $('sheetsConnectBtn').disabled = false;
+      }
+    },
+  });
+  client.requestCode();
+};
+
+$('sheetsSyncNowBtn').onclick = async () => {
+  if (!sb || !session) return;
+  $('sheetsSyncNowBtn').disabled = true;
+  try {
+    const { data, error } = await sb.functions.invoke('sheets-sync');
+    if (error) throw error;
+    if (data && data.connected === false) {
+      state.sheetsUrl = null;
+      refreshSheetsCard();
+      $('sheetsErr').textContent = data.message || 'Not connected.';
+    } else {
+      toast('Synced to Google Sheets' + (data && data.rows != null ? ' — ' + data.rows + ' rows' : ''));
+    }
+  } catch (err) {
+    $('sheetsErr').textContent = err.message || 'Could not sync to Google Sheets';
+  } finally {
+    $('sheetsSyncNowBtn').disabled = false;
+  }
+};
+
+$('sheetsDisconnectBtn').onclick = async () => {
+  if (!sb || !session) return;
+  if (!confirm('Disconnect Google Sheets? The sheet itself stays in your Google Drive — this just stops new entries syncing to it.')) return;
+  $('sheetsDisconnectBtn').disabled = true;
+  try {
+    const { error } = await sb.functions.invoke('sheets-disconnect');
+    if (error) throw error;
+    state.sheetsUrl = null;
+    refreshSheetsCard();
+    toast('Google Sheets disconnected');
+  } catch (err) {
+    $('sheetsErr').textContent = err.message || 'Could not disconnect';
+  } finally {
+    $('sheetsDisconnectBtn').disabled = false;
+  }
+};
+
 /* ---------- theme ---------- */
 function setSkin(s) {
   state.skin = s;
@@ -3262,6 +3524,10 @@ async function syncNow(full) {
 
     setAcctState('Signed in');
     if (full) toast('Synced — ' + state.entries.length + ' entries');
+
+    // Best-effort: if Google Sheets is connected, keep it in step too. Never
+    // lets a Sheets hiccup affect the real sync above — it already finished.
+    if (state.sheetsUrl) sb.functions.invoke('sheets-sync').catch(() => {});
   } catch (err) {
     setAcctState('Sync pending');
     console.warn('sync failed:', err.message || err);
@@ -3301,6 +3567,8 @@ async function pullSettings() {
   settingsPulled = true;
   if (data) {
     state.targets = { day: Number(data.target_day), week: Number(data.target_week), month: Number(data.target_month) };
+    state.sheetsUrl = data.sheets_spreadsheet_url || null;
+    if (typeof refreshSheetsCard === 'function') refreshSheetsCard();
     if (data.categories && data.categories.income) categories = data.categories;
 
     /* The server's copy of a rule can be older than this phone's — it was the
@@ -3349,6 +3617,10 @@ function refreshAccountCard() {
   $('signOutBtn').style.display = signedIn ? '' : 'none';
   $('syncNowBtn').style.display = signedIn ? '' : 'none';
   $('manageAcctBtn').style.display = signedIn ? '' : 'none';
+  $('cloudBackupCard').hidden = !signedIn;
+  $('sheetsSec').hidden = !signedIn;
+  $('sheetsCard').hidden = !signedIn;
+  if (signedIn) { refreshBackupCount(); refreshSheetsCard(); }
 
   if (!sb) {
     setAcctState('Offline mode');
