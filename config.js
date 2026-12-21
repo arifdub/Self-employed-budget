@@ -30,5 +30,5 @@ window.SEB_CONFIG = {
   // "Web application", add https://sebudget.com as an Authorized
   // JavaScript origin (no redirect URI needed), and enable the Google
   // Sheets API for the project.
-  // googleSheetsClientId: 'YOUR-CLIENT-ID.apps.googleusercontent.com'
+  googleSheetsClientId: '318870062716-03I08ri882e3oef1io8pisquk0jk92pq.apps.googleusercontent.com'
 };
