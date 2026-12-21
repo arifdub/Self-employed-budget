@@ -95,12 +95,16 @@
       <button class="shareBtn" id="shareBtn" type="button">Share ↗</button>
     </div>
     <h1>Compound Interest Calculator</h1>
-    <p class="sub">See how a principal amount grows over time at a given yearly return — and how much of that growth comes from compounding alone.</p>
+    <p class="sub">See how a principal amount — plus a monthly top-up, if you add one — grows over time at a given yearly return, and how much of that growth comes from compounding alone.</p>
 
     <div class="card">
       <div class="field">
         <label for="principal">Principal amount (€)</label>
         <input id="principal" type="number" inputmode="decimal" min="0" step="100" placeholder="10000">
+      </div>
+      <div class="field">
+        <label for="monthly">Monthly investment (€, optional)</label>
+        <input id="monthly" type="number" inputmode="decimal" min="0" step="50" placeholder="1000">
       </div>
       <div class="field">
         <label for="roi">Yearly return (ROI)</label>
@@ -130,7 +134,7 @@
     </div>
 
     <div class="card">
-      <div class="rrow"><span class="rlab">Total invested (principal)</span><span class="rval" id="outPrincipal">€0</span></div>
+      <div class="rrow"><span class="rlab">Total invested (principal + monthly)</span><span class="rval" id="outPrincipal">€0</span></div>
       <div class="rrow"><span class="rlab">Total growth (compounded)</span><span class="rval good" id="outGrowth">€0</span></div>
       <div class="rrow"><span class="rlab">Times your money multiplied</span><span class="rval" id="outMultiple">0×</span></div>
     </div>
@@ -151,12 +155,12 @@
     </div>
 
     <p class="note">
-      This compounds once a year: each year's return is calculated on the previous year's balance (principal + everything
-      already earned), not just the original principal — that's what makes money grow faster the longer it's left
-      invested. A 12% yearly return is used by default since it's roughly the long-run average often quoted for stock
-      market index funds, but your own return could be higher, lower, or negative in a given year — this is a simple
-      arithmetic illustration, not a forecast or investment advice. It also assumes no extra deposits or withdrawals
-      along the way, and ignores tax, fees and inflation.
+      This compounds monthly: each month's return (yearly rate ÷ 12) is calculated on the previous month's balance —
+      principal plus every monthly top-up and everything already earned — not just the original principal. Any monthly
+      investment is added at the end of each month, after that month's growth. A 12% yearly return is used by default
+      since it's roughly the long-run average often quoted for stock market index funds, but your own return could be
+      higher, lower, or negative in a given year — this is a simple arithmetic illustration, not a forecast or
+      investment advice, and ignores tax, fees and inflation.
     </p>
   </div>
 
@@ -190,36 +194,59 @@
     }
 
     $('principal').addEventListener('input', recalc);
+    $('monthly').addEventListener('input', recalc);
     $('roi').addEventListener('input', recalc);
     $('years').addEventListener('input', () => { syncChips(); recalc(); });
 
+    /* Month-by-month simulation, since a monthly top-up doesn't fit the plain
+       P*(1+r)^years formula. Compound run: each month grows the existing
+       balance at rate/12, then that month's contribution is added. Simple
+       (non-compounding) run: interest each month is a flat rate/12 on
+       whatever's been put in so far, not on interest already earned, so it
+       never builds on itself the way the compound run does — that gap is
+       "the magic of compounding". */
+    function simulate(principal, monthly, rate, months, compounding) {
+      const r = rate / 12;
+      let balance = principal;
+      const yearly = [];
+      for (let m = 1; m <= months; m++) {
+        balance += compounding ? balance * r : (principal + monthly * (m - 1)) * r;
+        balance += monthly;
+        if (m % 12 === 0) yearly.push(balance);
+      }
+      return { balance, yearly };
+    }
+
     function recalc() {
       const principal = num($('principal'));
+      const monthly = num($('monthly'));
       const rate = num($('roi')) / 100;
       const years = Math.max(1, Math.min(60, Math.round(num($('years')) || 1)));
+      const months = years * 12;
 
-      const compoundFinal = principal * Math.pow(1 + rate, years);
-      const simpleFinal = principal * (1 + rate * years);
-      const growth = compoundFinal - principal;
-      const multiple = principal ? compoundFinal / principal : 0;
+      const compound = simulate(principal, monthly, rate, months, true);
+      const simple = simulate(principal, monthly, rate, months, false);
+
+      const totalInvested = principal + monthly * months;
+      const growth = compound.balance - totalInvested;
+      const multiple = totalInvested ? compound.balance / totalInvested : 0;
 
       $('outYearsLab').textContent = years;
-      $('outFinal').textContent = eur(compoundFinal);
-      $('outPrincipal').textContent = eur(principal);
+      $('outFinal').textContent = eur(compound.balance);
+      $('outPrincipal').textContent = eur(totalInvested);
       $('outGrowth').textContent = eur(growth);
       $('outMultiple').textContent = multiple.toLocaleString('en-IE', { maximumFractionDigits: 1 }) + '×';
 
-      $('outCompoundResult').textContent = eur(compoundFinal);
-      $('outSimpleResult').textContent = eur(simpleFinal);
-      $('outMagicDiff').textContent = eur(Math.max(0, compoundFinal - simpleFinal));
+      $('outCompoundResult').textContent = eur(compound.balance);
+      $('outSimpleResult').textContent = eur(simple.balance);
+      $('outMagicDiff').textContent = eur(Math.max(0, compound.balance - simple.balance));
 
       let rows = '';
       for (let y = 5; y <= years; y += 5) {
-        const bal = principal * Math.pow(1 + rate, y);
-        rows += '<tr><td>' + y + '</td><td>' + eur(bal) + '</td></tr>';
+        rows += '<tr><td>' + y + '</td><td>' + eur(compound.yearly[y - 1]) + '</td></tr>';
       }
       if (years % 5 !== 0) {
-        rows += '<tr><td>' + years + '</td><td>' + eur(compoundFinal) + '</td></tr>';
+        rows += '<tr><td>' + years + '</td><td>' + eur(compound.balance) + '</td></tr>';
       }
       $('outTable').innerHTML = rows || '<tr><td colspan="2">—</td></tr>';
     }
