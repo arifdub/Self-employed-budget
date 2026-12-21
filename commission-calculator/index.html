@@ -53,11 +53,17 @@
   .field:last-child{margin-bottom:0}
   label{font-size:12.5px; font-weight:700; color:var(--mut); letter-spacing:.03em}
   input{
-    width:100%; background:var(--surf2); border:1px solid var(--line); color:var(--txt);
-    font-size:18px; font-weight:700; padding:14px; border-radius:12px;
-    font-family:inherit;
+    width:100%; background:var(--surf2); border:1.5px solid var(--line); color:var(--txt);
+    font-size:19px; font-weight:800; padding:14px 15px; border-radius:14px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace; letter-spacing:-.01em;
+    transition:border-color .15s ease, box-shadow .15s ease;
   }
-  input:focus{outline:2px solid var(--acc); outline-offset:1px}
+  input::placeholder{color:var(--dim); font-weight:600}
+  input:focus{outline:none; border-color:var(--acc); box-shadow:0 0 0 4px color-mix(in srgb, var(--acc) 18%, transparent)}
+  input:hover{border-color:color-mix(in srgb, var(--acc) 40%, var(--line))}
+  .inputRow{position:relative}
+  .amt input{padding-left:32px}
+  .curSign{position:absolute; left:15px; top:50%; transform:translateY(-50%); color:var(--mut); font-weight:800; font-size:18px; pointer-events:none}
 
   .seg{display:flex; background:var(--surf2); border:1px solid var(--line); border-radius:12px; padding:4px}
   .seg button{
@@ -79,7 +85,7 @@
 
   .tapperField{margin-top:12px}
   .tapperField label{display:flex; justify-content:space-between; align-items:center}
-  .tapperField input{margin-top:6px; font-size:16px}
+  .tapperField .inputRow{margin-top:6px}
 
   .saveCard{background:var(--surf); border:2px solid var(--acc); border-radius:16px; padding:22px 20px; text-align:center; margin-bottom:14px}
   .saveLab{font-size:13px; color:var(--mut); margin:0 0 6px}
@@ -102,7 +108,10 @@
     <div class="card">
       <div class="field">
         <label for="income">Your income</label>
-        <input id="income" type="number" inputmode="decimal" min="0" step="0.01" placeholder="0">
+        <div class="inputRow amt">
+          <span class="curSign">€</span>
+          <input id="income" type="text" inputmode="decimal" placeholder="0">
+        </div>
       </div>
       <div class="field" style="margin-bottom:0">
         <label>Is that weekly, monthly, or yearly?</label>
@@ -150,7 +159,10 @@
       </div>
       <div class="tapperField">
         <label for="tapperFee"><span id="tapperFeeLabel">Monthly fee (€)</span></label>
-        <input id="tapperFee" type="number" inputmode="decimal" min="0" step="0.01" value="120">
+        <div class="inputRow amt">
+          <span class="curSign">€</span>
+          <input id="tapperFee" type="text" inputmode="decimal" value="120">
+        </div>
       </div>
     </div>
 
@@ -185,6 +197,27 @@
     const eur = n => '€' + n.toLocaleString('en-IE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const num = el => Math.max(0, parseFloat(el.value) || 0);
 
+    /* Live thousands-separator formatting for amount fields typed as text. */
+    function formatAmount(raw) {
+      raw = String(raw).replace(/[^\d.]/g, '');
+      const dot = raw.indexOf('.');
+      if (dot !== -1) raw = raw.slice(0, dot + 1) + raw.slice(dot + 1).replace(/\./g, '');
+      const [intPart, decPart] = raw.split('.');
+      const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      return raw === '' ? '' : (decPart === undefined ? withCommas : withCommas + '.' + decPart);
+    }
+    function wireAmountInput(input) {
+      input.addEventListener('input', () => {
+        const fromEnd = input.value.length - input.selectionStart;
+        input.value = formatAmount(input.value);
+        const pos = Math.max(0, input.value.length - fromEnd);
+        input.setSelectionRange(pos, pos);
+      });
+    }
+    const amountNum = el => Math.max(0, parseFloat((el.value || '').replace(/,/g, '')) || 0);
+    wireAmountInput($('income'));
+    wireAmountInput($('tapperFee'));
+
     const UBER_RATE = 12, FREENOW_RATE = 15, BOLT_RATE = 10, VAT_RATE = 23;
     const TAPPER_WEEKLY = 30, TAPPER_MONTHLY = 120;
     // Tap a Taxi gives January free, so a full year is 11 months' fee, not 12.
@@ -215,7 +248,7 @@
       $('freqYearly').setAttribute('aria-pressed', String(f === 'yearly'));
       $('tapperFeeLabel').textContent = FREQ_LABEL[f];
       if (!tapperTouched) {
-        $('tapperFee').value = TAPPER_DEFAULT[f];
+        $('tapperFee').value = formatAmount(TAPPER_DEFAULT[f]);
       }
       recalc();
     }
@@ -249,8 +282,8 @@
     }
 
     function recalc() {
-      const income = num($('income'));
-      const tapperFee = num($('tapperFee'));
+      const income = amountNum($('income'));
+      const tapperFee = amountNum($('tapperFee'));
 
       const uber = platformCost(income, UBER_RATE, true);
       const freenow = platformCost(income, FREENOW_RATE, false);

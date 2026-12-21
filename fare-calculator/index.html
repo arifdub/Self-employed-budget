@@ -52,15 +52,23 @@
   .field:last-child{margin-bottom:0}
   label{font-size:12.5px; font-weight:700; color:var(--mut); letter-spacing:.03em}
   select, input{
-    width:100%; background:var(--surf2); border:1px solid var(--line); color:var(--txt);
-    font-size:16px; font-weight:600; padding:13px 14px; border-radius:12px;
-    font-family:inherit; appearance:none;
+    width:100%; background:var(--surf2); border:1.5px solid var(--line); color:var(--txt);
+    font-size:16px; font-weight:600; padding:13px 14px; border-radius:14px;
+    font-family:inherit; appearance:none; transition:border-color .15s ease, box-shadow .15s ease;
   }
+  input[type="number"], input.amt{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-weight:800; font-size:18px; letter-spacing:-.01em;
+  }
+  input::placeholder{color:var(--dim); font-weight:600}
   select{
     background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%239AA6C4'><path d='M7 10l5 5 5-5z'/></svg>");
     background-repeat:no-repeat; background-position:right 12px center; background-size:20px; padding-right:38px;
   }
-  input:focus, select:focus{outline:2px solid var(--acc); outline-offset:1px}
+  input:focus, select:focus{outline:none; border-color:var(--acc); box-shadow:0 0 0 4px color-mix(in srgb, var(--acc) 18%, transparent)}
+  input:hover, select:hover{border-color:color-mix(in srgb, var(--acc) 40%, var(--line))}
+  .inputRow{position:relative}
+  .amt input{padding-left:32px}
+  .curSign{position:absolute; left:15px; top:50%; transform:translateY(-50%); color:var(--mut); font-weight:800; font-size:17px; pointer-events:none}
 
   .stepRow{display:flex; align-items:center; gap:10px}
   .stepBtn{flex:0 0 auto; width:42px; height:42px; border-radius:10px; border:1px solid var(--line);
@@ -137,8 +145,11 @@
 
     <div class="card">
       <div class="field" style="margin-bottom:0">
-        <label for="extraPaxFee">Extra passenger fee (€ each, after the first)</label>
-        <input id="extraPaxFee" type="number" inputmode="decimal" min="0" step="0.1" value="1">
+        <label for="extraPaxFee">Extra passenger fee (each, after the first)</label>
+        <div class="inputRow amt">
+          <span class="curSign">€</span>
+          <input id="extraPaxFee" type="text" inputmode="decimal" value="1">
+        </div>
       </div>
     </div>
 
@@ -174,6 +185,23 @@
     const $ = id => document.getElementById(id);
     const eur = n => '€' + n.toLocaleString('en-IE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const num = el => Math.max(0, parseFloat(el.value) || 0);
+
+    /* Live thousands-separator formatting for amount fields typed as text. */
+    function wireAmountInput(input) {
+      input.addEventListener('input', () => {
+        const fromEnd = input.value.length - input.selectionStart;
+        let raw = input.value.replace(/[^\d.]/g, '');
+        const dot = raw.indexOf('.');
+        if (dot !== -1) raw = raw.slice(0, dot + 1) + raw.slice(dot + 1).replace(/\./g, '');
+        const [intPart, decPart] = raw.split('.');
+        const withCommas = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        input.value = raw === '' ? '' : (decPart === undefined ? withCommas : withCommas + '.' + decPart);
+        const pos = Math.max(0, input.value.length - fromEnd);
+        input.setSelectionRange(pos, pos);
+      });
+    }
+    const amountNum = el => Math.max(0, parseFloat((el.value || '').replace(/,/g, '')) || 0);
+    wireAmountInput($('extraPaxFee'));
 
     const TIERS = {
       standard: { initial: 4.40, aRate: 1.32, aCap: 23.60, aPerMin: 0.47, bRate: 1.72, bPerMin: 0.61, hasA: true },
@@ -212,7 +240,7 @@
     function recalc() {
       const distance = num($('distance'));
       const T = TIERS[$('tier').value];
-      const extraPaxFee = num($('extraPaxFee'));
+      const extraPaxFee = amountNum($('extraPaxFee'));
       const trafficMins = num($('trafficMins'));
 
       $('tariffALab').textContent = T.hasA ? 'Tariff A (next 15km)' : 'Tariff A (none at this rate)';
