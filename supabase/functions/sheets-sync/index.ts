@@ -60,6 +60,51 @@ async function sheetsFetch(url: string, accessToken: string, init: RequestInit =
   return data;
 }
 
+/* One breakdown block = a category->total table (fed by a live QUERY
+   formula, so it stays correct without any code rewriting it) plus a pie
+   chart of that table. Three of these get stacked in columns H:I of the
+   Dashboard, one each for Income, Business Expenses and Home Expenses. */
+function breakdownBlock(dashId: number, sourceTab: string, label: string,
+  rowTitle: number, rowHeader: number, rowDataStart: number, rowDataEnd: number) {
+  const ref = sourceTab.includes(' ') ? `'${sourceTab}'` : sourceTab;
+  const valueData = [
+    { range: `Dashboard!H${rowTitle + 1}`, values: [[label + ' by category']] },
+    { range: `Dashboard!H${rowHeader + 1}:I${rowHeader + 1}`, values: [['Category', 'Amount (€)']] },
+    { range: `Dashboard!H${rowDataStart + 1}`, values: [[
+      `=QUERY(${ref}!A2:D,"select B, sum(C) where B is not null group by B order by sum(C) desc label sum(C) ''",0)`,
+    ]] },
+  ];
+  const formatRequests = [
+    { repeatCell: {
+        range: { sheetId: dashId, startRowIndex: rowTitle, endRowIndex: rowTitle + 1, startColumnIndex: 7, endColumnIndex: 9 },
+        cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 13, foregroundColor: COLORS.grey } } },
+        fields: 'userEnteredFormat.textFormat',
+    } },
+    { repeatCell: {
+        range: { sheetId: dashId, startRowIndex: rowHeader, endRowIndex: rowHeader + 1, startColumnIndex: 7, endColumnIndex: 9 },
+        cell: { userEnteredFormat: { backgroundColor: COLORS.lightGrey, textFormat: { bold: true, fontSize: 10, foregroundColor: COLORS.grey } } },
+        fields: 'userEnteredFormat(backgroundColor,textFormat)',
+    } },
+    { repeatCell: {
+        range: { sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 8, endColumnIndex: 9 },
+        cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' } } },
+        fields: 'userEnteredFormat.numberFormat',
+    } },
+  ];
+  const chart = { addChart: { chart: {
+      spec: {
+        title: label + ' by Category',
+        pieChart: {
+          legendPosition: 'RIGHT_LEGEND',
+          domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 7, endColumnIndex: 8 }] } },
+          series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 8, endColumnIndex: 9 }] } },
+        },
+      },
+      position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: rowTitle, columnIndex: 10 }, widthPixels: 420, heightPixels: 280 } },
+  } } };
+  return { valueData, formatRequests, chart };
+}
+
 async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string) {
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`;
 
@@ -67,7 +112,11 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
   const existing: Record<string, any> = {};
   for (const s of meta.sheets || []) existing[s.properties.title] = s;
 
-  if (existing['Dashboard'] && (existing['Dashboard'].charts || []).length > 0) return;
+  const dashCharts = (existing['Dashboard'] && existing['Dashboard'].charts) || [];
+  const chartTitle = (c: any) => c?.spec?.title;
+  const hasBaseCharts = dashCharts.some((c: any) => chartTitle(c) === 'Totals Overview');
+  const hasBreakdownCharts = dashCharts.some((c: any) => chartTitle(c) === 'Income by Category');
+  if (hasBaseCharts && hasBreakdownCharts) return; // fully set up already
 
   const missing = TAB_NAMES.filter(t => !existing[t]);
   const sheetIds: Record<string, number> = {};
@@ -84,27 +133,37 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
   const dashId = sheetIds['Dashboard'], incId = sheetIds['Income'];
   const bizId = sheetIds['Business Expenses'], homeId = sheetIds['Home Expenses'];
 
-  await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
-    method: 'POST',
-    body: JSON.stringify({
-      valueInputOption: 'USER_ENTERED',
-      data: [
-        { range: 'Income!A1:D1', values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
-        { range: "'Business Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
-        { range: "'Home Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
-        { range: 'Dashboard!A1', values: [['📊 SE Budget — Dashboard']] },
-        { range: 'Dashboard!A2', values: [['Live summary — updates automatically whenever SE Budget syncs']] },
-        { range: 'Dashboard!A4:E4', values: [['Total Income', 'Business Costs', 'Home Costs', 'Net Income', 'Disposable Income']] },
-        { range: 'Dashboard!A5:E5', values: [[
-          '=SUM(Income!C2:C)',
-          "=SUM('Business Expenses'!C2:C)",
-          "=SUM('Home Expenses'!C2:C)",
-          '=A5-B5',
-          '=D5-C5',
-        ]] },
-      ],
-    }),
-  });
+  const incomeBreakdown = breakdownBlock(dashId, 'Income', 'Income', 2, 3, 4, 29);
+  const bizBreakdown = breakdownBlock(dashId, 'Business Expenses', 'Business Expenses', 31, 32, 33, 58);
+  const homeBreakdown = breakdownBlock(dashId, 'Home Expenses', 'Home Expenses', 60, 61, 62, 87);
+
+  const valueData: any[] = [];
+  if (!hasBaseCharts) {
+    valueData.push(
+      { range: 'Income!A1:D1', values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
+      { range: "'Business Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
+      { range: "'Home Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
+      { range: 'Dashboard!A1', values: [['📊 SE Budget — Dashboard']] },
+      { range: 'Dashboard!A2', values: [['Live summary — updates automatically whenever SE Budget syncs']] },
+      { range: 'Dashboard!A4:E4', values: [['Total Income', 'Business Costs', 'Home Costs', 'Net Income', 'Disposable Income']] },
+      { range: 'Dashboard!A5:E5', values: [[
+        '=SUM(Income!C2:C)',
+        "=SUM('Business Expenses'!C2:C)",
+        "=SUM('Home Expenses'!C2:C)",
+        '=A5-B5',
+        '=D5-C5',
+      ]] },
+    );
+  }
+  if (!hasBreakdownCharts) {
+    valueData.push(...incomeBreakdown.valueData, ...bizBreakdown.valueData, ...homeBreakdown.valueData);
+  }
+  if (valueData.length) {
+    await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: valueData }),
+    });
+  }
 
   const dataTabFormatting = (sheetId: number) => ([
     { repeatCell: {
@@ -150,72 +209,88 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
     },
   });
 
-  const requests: any[] = [
-    ...dataTabFormatting(incId), tabColor(incId, COLORS.income),
-    ...dataTabFormatting(bizId), tabColor(bizId, COLORS.business),
-    ...dataTabFormatting(homeId), tabColor(homeId, COLORS.home),
+  const requests: any[] = [];
 
-    { updateSheetProperties: { properties: { sheetId: dashId, index: 0 }, fields: 'index' } },
-    { mergeCells: { range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
-    { mergeCells: { range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
-    { repeatCell: {
-        range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 },
-        cell: { userEnteredFormat: {
-          backgroundColor: COLORS.purple,
-          textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 20 },
-          horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-        } },
-        fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
-    } },
-    { repeatCell: {
-        range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 },
-        cell: { userEnteredFormat: {
-          backgroundColor: COLORS.lightGrey,
-          textFormat: { italic: true, foregroundColor: COLORS.grey, fontSize: 10 },
-          horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-        } },
-        fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
-    } },
-    { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 44 }, fields: 'pixelSize' } },
-    { repeatCell: {
-        range: { sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 },
-        cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 11, foregroundColor: COLORS.grey }, horizontalAlignment: 'CENTER' } },
-        fields: 'userEnteredFormat(textFormat,horizontalAlignment)',
-    } },
-    { repeatCell: {
-        range: { sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 },
-        cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' }, textFormat: { bold: true, fontSize: 18 }, horizontalAlignment: 'CENTER' } },
-        fields: 'userEnteredFormat(numberFormat,textFormat,horizontalAlignment)',
-    } },
-    fg(4, 5, 0, 1, COLORS.income), fg(4, 5, 1, 2, COLORS.business), fg(4, 5, 2, 3, COLORS.home),
-    fg(4, 5, 3, 4, COLORS.net), fg(4, 5, 4, 5, COLORS.disposable),
-    { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 0, endIndex: 6 }, properties: { pixelSize: 150 }, fields: 'pixelSize' } },
+  if (!hasBaseCharts) {
+    requests.push(
+      ...dataTabFormatting(incId), tabColor(incId, COLORS.income),
+      ...dataTabFormatting(bizId), tabColor(bizId, COLORS.business),
+      ...dataTabFormatting(homeId), tabColor(homeId, COLORS.home),
 
-    { addChart: { chart: {
-        spec: {
-          title: 'Totals Overview',
-          basicChart: {
-            chartType: 'COLUMN', legendPosition: 'NO_LEGEND',
-            domains: [{ domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 }] } } }],
-            series: [{ series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 }] } }, targetAxis: 'LEFT_AXIS' }],
+      { updateSheetProperties: { properties: { sheetId: dashId, index: 0 }, fields: 'index' } },
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 },
+          cell: { userEnteredFormat: {
+            backgroundColor: COLORS.purple,
+            textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 20 },
+            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
+          } },
+          fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+      } },
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 },
+          cell: { userEnteredFormat: {
+            backgroundColor: COLORS.lightGrey,
+            textFormat: { italic: true, foregroundColor: COLORS.grey, fontSize: 10 },
+            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
+          } },
+          fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+      } },
+      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 44 }, fields: 'pixelSize' } },
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 },
+          cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 11, foregroundColor: COLORS.grey }, horizontalAlignment: 'CENTER' } },
+          fields: 'userEnteredFormat(textFormat,horizontalAlignment)',
+      } },
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 },
+          cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' }, textFormat: { bold: true, fontSize: 18 }, horizontalAlignment: 'CENTER' } },
+          fields: 'userEnteredFormat(numberFormat,textFormat,horizontalAlignment)',
+      } },
+      fg(4, 5, 0, 1, COLORS.income), fg(4, 5, 1, 2, COLORS.business), fg(4, 5, 2, 3, COLORS.home),
+      fg(4, 5, 3, 4, COLORS.net), fg(4, 5, 4, 5, COLORS.disposable),
+      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 0, endIndex: 6 }, properties: { pixelSize: 150 }, fields: 'pixelSize' } },
+
+      { addChart: { chart: {
+          spec: {
+            title: 'Totals Overview',
+            basicChart: {
+              chartType: 'COLUMN', legendPosition: 'NO_LEGEND',
+              domains: [{ domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 }] } } }],
+              series: [{ series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 }] } }, targetAxis: 'LEFT_AXIS' }],
+            },
           },
-        },
-        position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 6, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-    } } },
-    { addChart: { chart: {
-        spec: {
-          title: 'Expense Split',
-          pieChart: {
-            legendPosition: 'RIGHT_LEGEND',
-            domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 3 }] } },
-            series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 3 }] } },
+          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 6, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+      } } },
+      { addChart: { chart: {
+          spec: {
+            title: 'Expense Split',
+            pieChart: {
+              legendPosition: 'RIGHT_LEGEND',
+              domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 3 }] } },
+              series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 3 }] } },
+            },
           },
-        },
-        position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 24, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-    } } },
-  ];
+          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 24, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+      } } },
+    );
+  }
 
-  await sheetsFetch(`${base}:batchUpdate`, accessToken, { method: 'POST', body: JSON.stringify({ requests }) });
+  if (!hasBreakdownCharts) {
+    requests.push(
+      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 7, endIndex: 8 }, properties: { pixelSize: 170 }, fields: 'pixelSize' } },
+      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 8, endIndex: 9 }, properties: { pixelSize: 120 }, fields: 'pixelSize' } },
+      ...incomeBreakdown.formatRequests, incomeBreakdown.chart,
+      ...bizBreakdown.formatRequests, bizBreakdown.chart,
+      ...homeBreakdown.formatRequests, homeBreakdown.chart,
+    );
+  }
+
+  if (requests.length) {
+    await sheetsFetch(`${base}:batchUpdate`, accessToken, { method: 'POST', body: JSON.stringify({ requests }) });
+  }
 }
 
 Deno.serve(async (req) => {
