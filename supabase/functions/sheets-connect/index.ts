@@ -172,7 +172,7 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
         range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 },
         cell: { userEnteredFormat: {
           backgroundColor: COLORS.lightGrey,
-          textFormat: { italic: true, foregroundColor: COLORS.grey, fontSize: 10.5 },
+          textFormat: { italic: true, foregroundColor: COLORS.grey, fontSize: 10 },
           horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
         } },
         fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
