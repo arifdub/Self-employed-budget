@@ -52,12 +52,22 @@ Deno.serve(async (req) => {
   const { data: users } = await admin.auth.admin.listUsers({ perPage: 1000 });
   const list = users?.users ?? [];
 
-  const { data: entries } = await admin
-    .from('entries')
-    .select('user_id, created_at, occurred_at, type')
-    .is('deleted_at', null);
-
-  const rows = entries ?? [];
+  // Supabase/PostgREST caps a single query at 1000 rows by default, and this
+  // counts every entry across every user — easily over 1000 total even with
+  // a handful of active accounts — so it needs paging through, or usage
+  // stats silently undercount past whichever 1000 rows happened to come
+  // back first.
+  const rows: any[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page } = await admin
+      .from('entries')
+      .select('user_id, created_at, occurred_at, type')
+      .is('deleted_at', null)
+      .order('id', { ascending: true })
+      .range(from, from + 999);
+    rows.push(...(page ?? []));
+    if (!page || page.length < 1000) break;
+  }
   const withEntries = new Set(rows.map(r => r.user_id));
   const activeSince = (d: number) =>
     new Set(rows.filter(r => r.created_at > since(d)).map(r => r.user_id)).size;

@@ -3509,15 +3509,33 @@ async function syncNow(full) {
 
     // 2. pull the authoritative copy
     if (full) {
-      const { data, error } = await sb.from('entries')
-        .select('*').is('deleted_at', null).order('occurred_at', { ascending: false });
-      if (error) throw error;
+      // Supabase/PostgREST caps a single query at 1000 rows by default, so
+      // any account with more entries than that needs paging through —
+      // otherwise every full sync (sign-in, app restart, every so often
+      // automatically) silently overwrote the local copy with only the
+      // newest 1000, permanently losing track of everything older than
+      // that on this device (though never actually deleting it from the
+      // account itself). id is a secondary sort key since occurred_at
+      // alone isn't unique and ties need a stable, repeatable order across
+      // separate paged queries.
+      const data = [];
+      const PAGE_SIZE = 1000;
+      for (let from = 0; ; from += PAGE_SIZE) {
+        const { data: page, error } = await sb.from('entries')
+          .select('*').is('deleted_at', null)
+          .order('occurred_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error) throw error;
+        data.push(...(page || []));
+        if (!page || page.length < PAGE_SIZE) break;
+      }
 
       /* Never accept a row we have a tombstone for. If a delete has not reached
          the server yet — offline, or a failure mid-push — the pull would
          otherwise hand the entry straight back, which is exactly the "deleted
          entries come back" symptom. */
-      state.entries = (data || [])
+      state.entries = data
         .filter(r => !tombstones[r.id])
         .map(fromRow);
 
@@ -3528,7 +3546,7 @@ async function syncNow(full) {
       /* A tombstone is only safe to forget once the server has confirmed the
          delete AND the pull no longer returns that row. Keeping them forever
          would grow without limit; dropping them early lets rows return. */
-      const live = new Set((data || []).map(r => r.id));
+      const live = new Set(data.map(r => r.id));
       confirmed.forEach(id => { if (!live.has(id)) delete tombstones[id]; });
       saveQueue();
     }
