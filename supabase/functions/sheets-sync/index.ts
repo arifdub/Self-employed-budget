@@ -369,7 +369,13 @@ Deno.serve(async (req) => {
         .select('type, category, amount, pay_method, occurred_at')
         .eq('user_id', user.id)
         .is('deleted_at', null)
+        // id as a tiebreaker: occurred_at alone isn't unique (two entries can
+        // share the same timestamp), and Postgres doesn't guarantee a stable
+        // order for ties across separate paged queries without one — a tie
+        // landing right on a page boundary could otherwise get fetched twice
+        // (inflating every total) or skipped, depending how it falls.
         .order('occurred_at', { ascending: true })
+        .order('id', { ascending: true })
         .range(from, from + PAGE_SIZE - 1);
       if (pageErr) throw pageErr;
       entries.push(...(page ?? []));
