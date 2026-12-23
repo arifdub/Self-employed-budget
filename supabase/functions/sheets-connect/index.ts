@@ -113,6 +113,17 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
   const existing: Record<string, any> = {};
   for (const s of meta.sheets || []) existing[s.properties.title] = s;
 
+  // The old pre-redesign tab, now fully superseded by Income / Business
+  // Expenses / Home Expenses — delete it once it's no longer needed, rather
+  // than leaving a stale, confusing leftover around forever.
+  if (existing['Entries']) {
+    await sheetsFetch(`${base}:batchUpdate`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({ requests: [{ deleteSheet: { sheetId: existing['Entries'].properties.sheetId } }] }),
+    });
+    delete existing['Entries'];
+  }
+
   const dashCharts = (existing['Dashboard'] && existing['Dashboard'].charts) || [];
   const chartTitle = (c: any) => c?.spec?.title;
   const hasBaseCharts = dashCharts.some((c: any) => chartTitle(c) === 'Totals Overview');
