@@ -1,10 +1,18 @@
 /* SE Budget — sheets-sync
    ---------------------------------------------------------------
    Rewrites the connected Google Sheet so it matches this account's
-   entries exactly. A full rewrite (clear the data rows, write them all
-   back) rather than an incremental append, since it has to stay correct
-   through edits and deletes too, not just new entries — and a personal
-   finance app's entry count is small enough that this is cheap.
+   entries exactly — one tab each for Income, Business Expenses and Home
+   Expenses, plus a Dashboard tab with KPI formulas and charts. A full
+   rewrite (clear each tab's data rows, write them all back) rather than
+   an incremental append, since it has to stay correct through edits and
+   deletes too, not just new entries — and a personal finance app's
+   entry count is small enough that this is cheap.
+
+   Also upgrades an older connection in place: if this account connected
+   before the three-tab/Dashboard redesign, the spreadsheet only has the
+   old single "Entries" tab. ensureDashboardAndTabs adds the new tabs
+   alongside it (never touching or deleting the old one) the first time
+   it notices the Dashboard tab is missing its charts.
 
    Silently does nothing if the caller has no sheets_links row — this is
    called opportunistically after every regular sync, whether or not
@@ -18,6 +26,197 @@ const cors = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, content-type, apikey',
 };
+
+/* ---------- shared Sheets-formatting helpers (duplicated in sheets-connect,
+   since each edge function here is deployed as one standalone file) ---------- */
+
+const TAB_NAMES = ['Dashboard', 'Income', 'Business Expenses', 'Home Expenses'];
+
+function hexToRgb(hex: string) {
+  const n = parseInt(hex.slice(1), 16);
+  return { red: ((n >> 16) & 255) / 255, green: ((n >> 8) & 255) / 255, blue: (n & 255) / 255 };
+}
+
+const COLORS = {
+  navy: hexToRgb('#1A2340'),
+  white: hexToRgb('#FFFFFF'),
+  lightGrey: hexToRgb('#F3EEFF'),
+  grey: hexToRgb('#6B6480'),
+  income: hexToRgb('#10B981'),
+  business: hexToRgb('#F43F5E'),
+  home: hexToRgb('#3B82F6'),
+  net: hexToRgb('#8B5CF6'),
+  disposable: hexToRgb('#F59E0B'),
+  purple: hexToRgb('#6D28D9'),
+};
+
+async function sheetsFetch(url: string, accessToken: string, init: RequestInit = {}) {
+  const res = await fetch(url, {
+    ...init,
+    headers: { 'Authorization': 'Bearer ' + accessToken, 'Content-Type': 'application/json', ...(init.headers || {}) },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error('Sheets API error: ' + JSON.stringify(data));
+  return data;
+}
+
+async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string) {
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`;
+
+  const meta = await sheetsFetch(`${base}?fields=sheets.properties,sheets.charts`, accessToken);
+  const existing: Record<string, any> = {};
+  for (const s of meta.sheets || []) existing[s.properties.title] = s;
+
+  if (existing['Dashboard'] && (existing['Dashboard'].charts || []).length > 0) return;
+
+  const missing = TAB_NAMES.filter(t => !existing[t]);
+  const sheetIds: Record<string, number> = {};
+  for (const t of TAB_NAMES) if (existing[t]) sheetIds[t] = existing[t].properties.sheetId;
+
+  if (missing.length) {
+    const addRes = await sheetsFetch(`${base}:batchUpdate`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({ requests: missing.map(title => ({ addSheet: { properties: { title } } })) }),
+    });
+    (addRes.replies || []).forEach((r: any, i: number) => { sheetIds[missing[i]] = r.addSheet.properties.sheetId; });
+  }
+
+  const dashId = sheetIds['Dashboard'], incId = sheetIds['Income'];
+  const bizId = sheetIds['Business Expenses'], homeId = sheetIds['Home Expenses'];
+
+  await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
+    method: 'POST',
+    body: JSON.stringify({
+      valueInputOption: 'USER_ENTERED',
+      data: [
+        { range: 'Income!A1:D1', values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
+        { range: "'Business Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
+        { range: "'Home Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
+        { range: 'Dashboard!A1', values: [['📊 SE Budget — Dashboard']] },
+        { range: 'Dashboard!A2', values: [['Live summary — updates automatically whenever SE Budget syncs']] },
+        { range: 'Dashboard!A4:E4', values: [['Total Income', 'Business Costs', 'Home Costs', 'Net Income', 'Disposable Income']] },
+        { range: 'Dashboard!A5:E5', values: [[
+          '=SUM(Income!C2:C)',
+          "=SUM('Business Expenses'!C2:C)",
+          "=SUM('Home Expenses'!C2:C)",
+          '=A5-B5',
+          '=D5-C5',
+        ]] },
+      ],
+    }),
+  });
+
+  const dataTabFormatting = (sheetId: number) => ([
+    { repeatCell: {
+        range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 4 },
+        cell: { userEnteredFormat: {
+          backgroundColor: COLORS.navy,
+          textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 11 },
+          horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
+        } },
+        fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+    } },
+    { updateSheetProperties: {
+        properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
+        fields: 'gridProperties.frozenRowCount',
+    } },
+    { repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: 2000, startColumnIndex: 0, endColumnIndex: 1 },
+        cell: { userEnteredFormat: { numberFormat: { type: 'DATE', pattern: 'dd mmm yyyy' } } },
+        fields: 'userEnteredFormat.numberFormat',
+    } },
+    { repeatCell: {
+        range: { sheetId, startRowIndex: 1, endRowIndex: 2000, startColumnIndex: 2, endColumnIndex: 3 },
+        cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' } } },
+        fields: 'userEnteredFormat.numberFormat',
+    } },
+    { addBanding: {
+        bandedRange: {
+          range: { sheetId, startRowIndex: 0, endRowIndex: 2000, startColumnIndex: 0, endColumnIndex: 4 },
+          rowProperties: { headerColor: COLORS.navy, firstBandColor: COLORS.white, secondBandColor: COLORS.lightGrey },
+        },
+    } },
+    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 110 }, fields: 'pixelSize' } },
+    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 1, endIndex: 2 }, properties: { pixelSize: 170 }, fields: 'pixelSize' } },
+    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 2, endIndex: 3 }, properties: { pixelSize: 110 }, fields: 'pixelSize' } },
+    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 3, endIndex: 4 }, properties: { pixelSize: 140 }, fields: 'pixelSize' } },
+  ]);
+  const tabColor = (sheetId: number, color: any) => ({ updateSheetProperties: { properties: { sheetId, tabColor: color }, fields: 'tabColor' } });
+  const fg = (row0: number, row1: number, col0: number, col1: number, color: any) => ({
+    repeatCell: {
+      range: { sheetId: dashId, startRowIndex: row0, endRowIndex: row1, startColumnIndex: col0, endColumnIndex: col1 },
+      cell: { userEnteredFormat: { textFormat: { foregroundColor: color } } },
+      fields: 'userEnteredFormat.textFormat.foregroundColor',
+    },
+  });
+
+  const requests: any[] = [
+    ...dataTabFormatting(incId), tabColor(incId, COLORS.income),
+    ...dataTabFormatting(bizId), tabColor(bizId, COLORS.business),
+    ...dataTabFormatting(homeId), tabColor(homeId, COLORS.home),
+
+    { updateSheetProperties: { properties: { sheetId: dashId, index: 0 }, fields: 'index' } },
+    { mergeCells: { range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
+    { mergeCells: { range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
+    { repeatCell: {
+        range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 },
+        cell: { userEnteredFormat: {
+          backgroundColor: COLORS.purple,
+          textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 20 },
+          horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
+        } },
+        fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+    } },
+    { repeatCell: {
+        range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 },
+        cell: { userEnteredFormat: {
+          backgroundColor: COLORS.lightGrey,
+          textFormat: { italic: true, foregroundColor: COLORS.grey, fontSize: 10.5 },
+          horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
+        } },
+        fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+    } },
+    { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 44 }, fields: 'pixelSize' } },
+    { repeatCell: {
+        range: { sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 },
+        cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 11, foregroundColor: COLORS.grey }, horizontalAlignment: 'CENTER' } },
+        fields: 'userEnteredFormat(textFormat,horizontalAlignment)',
+    } },
+    { repeatCell: {
+        range: { sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 },
+        cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' }, textFormat: { bold: true, fontSize: 18 }, horizontalAlignment: 'CENTER' } },
+        fields: 'userEnteredFormat(numberFormat,textFormat,horizontalAlignment)',
+    } },
+    fg(4, 5, 0, 1, COLORS.income), fg(4, 5, 1, 2, COLORS.business), fg(4, 5, 2, 3, COLORS.home),
+    fg(4, 5, 3, 4, COLORS.net), fg(4, 5, 4, 5, COLORS.disposable),
+    { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 0, endIndex: 6 }, properties: { pixelSize: 150 }, fields: 'pixelSize' } },
+
+    { addChart: { chart: {
+        spec: {
+          title: 'Totals Overview',
+          basicChart: {
+            chartType: 'COLUMN', legendPosition: 'NO_LEGEND',
+            domains: [{ domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 }] } } }],
+            series: [{ series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 }] } }, targetAxis: 'LEFT_AXIS' }],
+          },
+        },
+        position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 6, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+    } } },
+    { addChart: { chart: {
+        spec: {
+          title: 'Expense Split',
+          pieChart: {
+            legendPosition: 'RIGHT_LEGEND',
+            domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 3 }] } },
+            series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 3 }] } },
+          },
+        },
+        position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 24, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+    } } },
+  ];
+
+  await sheetsFetch(`${base}:batchUpdate`, accessToken, { method: 'POST', body: JSON.stringify({ requests }) });
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -64,7 +263,13 @@ Deno.serve(async (req) => {
       return Response.json({ ok: false, connected: false, message: 'Google Sheets access was revoked — reconnect to resume syncing.' }, { headers: cors });
     }
 
-    // 2. This account's current entries.
+    const spreadsheetId = link.spreadsheet_id;
+
+    // 2. Make sure the three tabs + Dashboard exist and are formatted — a
+    // no-op after the first time this ever runs for a given spreadsheet.
+    await ensureDashboardAndTabs(spreadsheetId, tok.access_token);
+
+    // 3. This account's current entries, split by type into the three tabs.
     const { data: entries, error: entriesErr } = await admin
       .from('entries')
       .select('type, category, amount, pay_method, occurred_at')
@@ -73,31 +278,39 @@ Deno.serve(async (req) => {
       .order('occurred_at', { ascending: true });
     if (entriesErr) throw entriesErr;
 
-    const rows = (entries ?? []).map(e => [
+    const toRow = (e: any) => [
       new Date(e.occurred_at).toISOString().slice(0, 10),
-      e.type,
       e.category,
       Number(e.amount),
       e.pay_method || '',
-    ]);
+    ];
+    const byTab: Record<string, any[][]> = { Income: [], 'Business Expenses': [], 'Home Expenses': [] };
+    for (const e of entries ?? []) {
+      const tab = e.type === 'income' ? 'Income' : e.type === 'business' ? 'Business Expenses' : 'Home Expenses';
+      byTab[tab].push(toRow(e));
+    }
 
-    const sheetId = link.spreadsheet_id;
-    const base = `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values`;
+    const base = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values`;
     const headers = { 'Authorization': 'Bearer ' + tok.access_token, 'Content-Type': 'application/json' };
 
-    // 3. Clear old data rows (keep the header), then write the current set.
-    await fetch(`${base}/Entries!A2:Z1000000:clear`, { method: 'POST', headers, body: '{}' });
-    if (rows.length) {
-      await fetch(`${base}/Entries!A2?valueInputOption=RAW`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ values: rows }),
-      });
+    // 4. Clear old data rows (keep the header), then write the current set —
+    // for each of the three tabs.
+    for (const tab of ['Income', 'Business Expenses', 'Home Expenses']) {
+      const range = `'${tab}'`;
+      await fetch(`${base}/${range}!A2:D100000:clear`, { method: 'POST', headers, body: '{}' });
+      if (byTab[tab].length) {
+        await fetch(`${base}/${range}!A2?valueInputOption=RAW`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({ values: byTab[tab] }),
+        });
+      }
     }
 
     await admin.from('sheets_links').update({ last_synced_at: new Date().toISOString() }).eq('user_id', user.id);
 
-    return Response.json({ ok: true, connected: true, rows: rows.length }, { headers: cors });
+    const total = (entries ?? []).length;
+    return Response.json({ ok: true, connected: true, rows: total }, { headers: cors });
   } catch (err) {
     console.error('sheets-sync error', err);
     return Response.json({ ok: false, message: 'Could not sync to Google Sheets.' }, { status: 500, headers: cors });
