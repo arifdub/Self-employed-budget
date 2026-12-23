@@ -356,13 +356,25 @@ Deno.serve(async (req) => {
     await ensureDashboardAndTabs(spreadsheetId, tok.access_token);
 
     // 3. This account's current entries, split by type into the three tabs.
-    const { data: entries, error: entriesErr } = await admin
-      .from('entries')
-      .select('type, category, amount, pay_method, occurred_at')
-      .eq('user_id', user.id)
-      .is('deleted_at', null)
-      .order('occurred_at', { ascending: true });
-    if (entriesErr) throw entriesErr;
+    // Supabase/PostgREST caps a single query at 1000 rows by default, so an
+    // account with more entries than that needs paging through — otherwise
+    // everything past the 1000th-oldest entry silently never gets fetched,
+    // which is exactly why the sheet would stall at some fixed date and
+    // never catch up no matter how often it's re-synced.
+    const entries: any[] = [];
+    const PAGE_SIZE = 1000;
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const { data: page, error: pageErr } = await admin
+        .from('entries')
+        .select('type, category, amount, pay_method, occurred_at')
+        .eq('user_id', user.id)
+        .is('deleted_at', null)
+        .order('occurred_at', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (pageErr) throw pageErr;
+      entries.push(...(page ?? []));
+      if (!page || page.length < PAGE_SIZE) break;
+    }
 
     const toRow = (e: any) => [
       new Date(e.occurred_at).toISOString().slice(0, 10),
