@@ -328,6 +328,24 @@ Deno.serve(async (req) => {
     return Response.json({ ok: true, connected: false }, { headers: cors });
   }
 
+  // Claim a short lease before doing anything else. If a sync for this
+  // account is already running (its lease hasn't expired yet), stand down
+  // rather than racing it — two overlapping syncs interleaving their
+  // clear-then-write steps is exactly how duplicated, inflated totals
+  // happen. Whichever one is already in flight will cover this round of
+  // changes too, since it reads from the same table.
+  const nowIso = new Date().toISOString();
+  const leaseUntil = new Date(Date.now() + 60000).toISOString();
+  const { data: claimed } = await admin
+    .from('sheets_links')
+    .update({ syncing_until: leaseUntil })
+    .eq('user_id', user.id)
+    .or(`syncing_until.is.null,syncing_until.lt.${nowIso}`)
+    .select('user_id');
+  if (!claimed || !claimed.length) {
+    return Response.json({ ok: true, connected: true, skipped: true, message: 'A sync was already running; this one was skipped.' }, { headers: cors });
+  }
+
   try {
     // 1. A fresh access token — the one from connect time is long expired.
     const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
@@ -411,12 +429,16 @@ Deno.serve(async (req) => {
       }
     }
 
-    await admin.from('sheets_links').update({ last_synced_at: new Date().toISOString() }).eq('user_id', user.id);
+    await admin.from('sheets_links').update({ last_synced_at: new Date().toISOString(), syncing_until: null }).eq('user_id', user.id);
 
     const total = (entries ?? []).length;
     return Response.json({ ok: true, connected: true, rows: total }, { headers: cors });
   } catch (err) {
     console.error('sheets-sync error', err);
+    // Release the lease even on failure — otherwise one failed sync would
+    // block every later one (automatic and manual alike) for up to a
+    // minute, for no benefit.
+    try { await admin.from('sheets_links').update({ syncing_until: null }).eq('user_id', user.id); } catch { /* lease just expires on its own */ }
     return Response.json({ ok: false, message: 'Could not sync to Google Sheets.' }, { status: 500, headers: cors });
   }
 });

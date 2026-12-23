@@ -3229,6 +3229,8 @@ $('sheetsSyncNowBtn').onclick = async () => {
       state.sheetsUrl = null;
       refreshSheetsCard();
       $('sheetsErr').textContent = data.message || 'Not connected.';
+    } else if (data && data.skipped) {
+      toast('Already syncing — try again in a few seconds');
     } else {
       toast('Synced to Google Sheets' + (data && data.rows != null ? ' — ' + data.rows + ' rows' : ''));
     }

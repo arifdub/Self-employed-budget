@@ -24,8 +24,18 @@ create table if not exists public.sheets_links (
   spreadsheet_id text not null,
   refresh_token  text not null,
   created_at     timestamptz not null default now(),
-  last_synced_at timestamptz
+  last_synced_at timestamptz,
+  -- A short-lived lease: non-null and in the future means a sync is
+  -- currently running for this account. sheets-sync only proceeds if it
+  -- can claim this (it's null or already expired), and always clears it
+  -- when done -- so two syncs triggered close together (the automatic
+  -- background one and a manual "Sync now", say) can't both run at once
+  -- and interleave their writes, which is what produces duplicated,
+  -- inflated totals.
+  syncing_until  timestamptz
 );
+alter table public.sheets_links
+  add column if not exists syncing_until timestamptz;
 
 alter table public.sheets_links enable row level security;
 -- Deliberately no policies: this table is reachable only from the edge
