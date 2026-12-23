@@ -3449,6 +3449,21 @@ function scheduleFlush() {
   flushTimer = setTimeout(() => syncNow(false), 800);
 }
 
+/* Debounced separately from (and much longer than) the regular entries
+   sync above. Calling the sheets-sync edge function after every single
+   entry — which, added in quick succession, could be every couple of
+   seconds — risks tripping Google's own API rate limit and failing
+   silently. Waiting for a quiet moment collapses a burst of entries into
+   one sheets-sync call instead of one per entry. */
+let sheetsSyncTimer = null;
+function scheduleSheetsSync() {
+  if (!state.sheetsUrl || !sb) return;
+  clearTimeout(sheetsSyncTimer);
+  sheetsSyncTimer = setTimeout(() => {
+    sb.functions.invoke('sheets-sync').catch(() => {});
+  }, 10000);
+}
+
 async function syncNow(full) {
   if (!sb || !session || syncing || !navigator.onLine) return;
   syncing = true;
@@ -3525,9 +3540,11 @@ async function syncNow(full) {
     setAcctState('Signed in');
     if (full) toast('Synced — ' + state.entries.length + ' entries');
 
-    // Best-effort: if Google Sheets is connected, keep it in step too. Never
-    // lets a Sheets hiccup affect the real sync above — it already finished.
-    if (state.sheetsUrl) sb.functions.invoke('sheets-sync').catch(() => {});
+    // Best-effort: if Google Sheets is connected, keep it in step too — but
+    // debounced on its own timer (see scheduleSheetsSync), not fired inline
+    // here on every single sync, to avoid tripping Google's rate limit when
+    // entries are added in quick succession.
+    scheduleSheetsSync();
   } catch (err) {
     setAcctState('Sync pending');
     console.warn('sync failed:', err.message || err);
