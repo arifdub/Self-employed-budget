@@ -43,6 +43,12 @@ const COLORS = {
   net: hexToRgb('#8B5CF6'),
   disposable: hexToRgb('#F59E0B'),
   purple: hexToRgb('#6D28D9'),
+  // Pastel card backgrounds for the KPI row (v3 "Pro Dashboard" look).
+  incomeBg: hexToRgb('#DCFCE7'),
+  businessBg: hexToRgb('#FFE4E6'),
+  homeBg: hexToRgb('#DBEAFE'),
+  netBg: hexToRgb('#EDE9FE'),
+  disposableBg: hexToRgb('#FEF3C7'),
 };
 
 async function sheetsFetch(url: string, accessToken: string, init: RequestInit = {}) {
@@ -55,12 +61,6 @@ async function sheetsFetch(url: string, accessToken: string, init: RequestInit =
   return data;
 }
 
-/* Creates the Income / Business Expenses / Home Expenses / Dashboard tabs
-   (whichever don't already exist), formats them, and adds the Dashboard's
-   KPI formulas and two charts — once, ever. If the Dashboard tab already
-   has a chart on it, this does nothing at all, so calling it again later
-   (sheets-sync calls it too, to upgrade an older connection in place) is
-   always safe. */
 /* One breakdown block = a category->total table (fed by a live QUERY
    formula, so it stays correct without any code rewriting it) plus a pie
    chart of that table. Three of these get stacked in columns H:I of the
@@ -106,6 +106,37 @@ function breakdownBlock(dashId: number, sourceTab: string, label: string,
   return { valueData, formatRequests, chart };
 }
 
+/* v3 "Pro Dashboard" addition: a Share% column (J) next to a breakdown
+   block's Category/Amount table. Each row divides its own amount by the
+   sum of the whole reserved range (rowDataStart:rowDataEnd) rather than
+   relying on a hardcoded category count or a separate total row — so it
+   stays correct no matter how many categories this account actually has,
+   with no code change needed if that count grows or shrinks. */
+function sharePercentColumn(dashId: number, rowHeader: number, rowDataStart: number, rowDataEnd: number) {
+  const rows: any[][] = [];
+  for (let r = rowDataStart; r < rowDataEnd; r++) {
+    rows.push([`=IFERROR(I${r + 1}/SUM($I$${rowDataStart + 1}:$I$${rowDataEnd}),"")`]);
+  }
+  return {
+    valueData: [
+      { range: `Dashboard!J${rowHeader + 1}`, values: [['Share']] },
+      { range: `Dashboard!J${rowDataStart + 1}:J${rowDataEnd}`, values: rows },
+    ],
+    formatRequests: [
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: rowHeader, endRowIndex: rowHeader + 1, startColumnIndex: 9, endColumnIndex: 10 },
+          cell: { userEnteredFormat: { backgroundColor: COLORS.lightGrey, textFormat: { bold: true, fontSize: 10, foregroundColor: COLORS.grey } } },
+          fields: 'userEnteredFormat(backgroundColor,textFormat)',
+      } },
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 9, endColumnIndex: 10 },
+          cell: { userEnteredFormat: { numberFormat: { type: 'PERCENT', pattern: '0.0%' } } },
+          fields: 'userEnteredFormat.numberFormat',
+      } },
+    ],
+  };
+}
+
 async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string) {
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`;
 
@@ -126,9 +157,14 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
 
   const dashCharts = (existing['Dashboard'] && existing['Dashboard'].charts) || [];
   const chartTitle = (c: any) => c?.spec?.title;
+  const findChartId = (title: string) => {
+    const c = dashCharts.find((x: any) => chartTitle(x) === title);
+    return c ? c.chartId : null;
+  };
   const hasBaseCharts = dashCharts.some((c: any) => chartTitle(c) === 'Totals Overview');
   const hasBreakdownCharts = dashCharts.some((c: any) => chartTitle(c) === 'Income by Category');
-  if (hasBaseCharts && hasBreakdownCharts) return; // fully set up already
+  const hasV3 = dashCharts.some((c: any) => chartTitle(c) === 'Monthly Trend');
+  if (hasBaseCharts && hasBreakdownCharts && hasV3) return; // fully set up already
 
   const missing = TAB_NAMES.filter(t => !existing[t]);
   const sheetIds: Record<string, number> = {};
@@ -274,7 +310,7 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
               series: [{ series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 }] } }, targetAxis: 'LEFT_AXIS' }],
             },
           },
-          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 6, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 10, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
       } } },
       { addChart: { chart: {
           spec: {
@@ -285,7 +321,7 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
               series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 3 }] } },
             },
           },
-          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 24, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 27, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
       } } },
     );
   }
@@ -297,6 +333,131 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
       ...incomeBreakdown.formatRequests, incomeBreakdown.chart,
       ...bizBreakdown.formatRequests, bizBreakdown.chart,
       ...homeBreakdown.formatRequests, homeBreakdown.chart,
+    );
+  }
+
+  // v3 "Pro Dashboard" look: pastel KPI card backgrounds, 3 ratio cards,
+  // a Share% column on each breakdown table, and a Monthly Trend chart —
+  // gated on its own marker so an account that already has the base
+  // dashboard and breakdown charts (from before this was added) gets
+  // upgraded in place, in one more pass, without redoing or duplicating
+  // any of the earlier work.
+  if (!hasV3) {
+    const incomeShare = sharePercentColumn(dashId, 3, 4, 29);
+    const bizShare = sharePercentColumn(dashId, 32, 33, 58);
+    const homeShare = sharePercentColumn(dashId, 61, 62, 87);
+
+    await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: [
+        ...incomeShare.valueData, ...bizShare.valueData, ...homeShare.valueData,
+
+        // Written to each merge's top-left cell only — mergeCells (below)
+        // discards every other cell's content, so anything written
+        // elsewhere in the merged range would just get wiped out.
+        { range: 'Dashboard!A7', values: [['BUSINESS PROFIT MARGIN']] },
+        { range: 'Dashboard!C7', values: [['TOTAL EXPENSE RATIO']] },
+        { range: 'Dashboard!E7', values: [['DISPOSABLE INCOME RATIO']] },
+        { range: 'Dashboard!A8', values: [['=IFERROR(D5/A5,0)']] },
+        { range: 'Dashboard!C8', values: [['=IFERROR((B5+C5)/A5,0)']] },
+        { range: 'Dashboard!E8', values: [['=IFERROR(E5/A5,0)']] },
+
+        // Monthly Trend helper table (hidden columns Q:T): this year's
+        // income / combined costs / net income, one row per month, fed by
+        // SUMIFS against each data tab's own Date/Amount columns.
+        { range: 'Dashboard!Q1', values: [['Year']] },
+        { range: 'Dashboard!R1', values: [['=YEAR(TODAY())']] },
+        { range: 'Dashboard!Q2:T2', values: [['Month', 'Income', 'Total Costs', 'Net Income']] },
+        { range: 'Dashboard!Q3:T14', values: Array.from({ length: 12 }, (_, i) => {
+          const m = i + 1;
+          const start = `DATE($R$1,${m},1)`;
+          const end = `EDATE(DATE($R$1,${m},1),1)`;
+          return [
+            `=TEXT(${start},"mmm")`,
+            `=SUMIFS(Income!C:C,Income!A:A,">="&${start},Income!A:A,"<"&${end})`,
+            `=SUMIFS('Business Expenses'!C:C,'Business Expenses'!A:A,">="&${start},'Business Expenses'!A:A,"<"&${end})+SUMIFS('Home Expenses'!C:C,'Home Expenses'!A:A,">="&${start},'Home Expenses'!A:A,"<"&${end})`,
+            `=R${3 + i}-S${3 + i}`,
+          ];
+        }) },
+      ] }),
+    });
+
+    const bg = (col0: number, col1: number, color: any) => ({
+      repeatCell: {
+        range: { sheetId: dashId, startRowIndex: 3, endRowIndex: 5, startColumnIndex: col0, endColumnIndex: col1 },
+        cell: { userEnteredFormat: { backgroundColor: color } },
+        fields: 'userEnteredFormat.backgroundColor',
+      },
+    });
+
+    const totalsChartId = findChartId('Totals Overview');
+    const expenseChartId = findChartId('Expense Split');
+
+    requests.push(
+      bg(0, 1, COLORS.incomeBg), bg(1, 2, COLORS.businessBg), bg(2, 3, COLORS.homeBg),
+      bg(3, 4, COLORS.netBg), bg(4, 5, COLORS.disposableBg),
+      ...incomeShare.formatRequests, ...bizShare.formatRequests, ...homeShare.formatRequests,
+
+      // Ratio cards: a navy label row + a big percentage value row, in 3
+      // pairs spanning the same A:F width as the title banner.
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 0, endColumnIndex: 2 }, mergeType: 'MERGE_ALL' } },
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 2, endColumnIndex: 4 }, mergeType: 'MERGE_ALL' } },
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 4, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 0, endColumnIndex: 2 }, mergeType: 'MERGE_ALL' } },
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 2, endColumnIndex: 4 }, mergeType: 'MERGE_ALL' } },
+      { mergeCells: { range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 4, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 0, endColumnIndex: 6 },
+          cell: { userEnteredFormat: {
+            backgroundColor: COLORS.navy,
+            textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 10 },
+            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
+          } },
+          fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+      } },
+      { repeatCell: {
+          range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 0, endColumnIndex: 6 },
+          cell: { userEnteredFormat: {
+            backgroundColor: COLORS.white,
+            numberFormat: { type: 'PERCENT', pattern: '0.0%' },
+            textFormat: { bold: true, fontSize: 20, foregroundColor: COLORS.purple },
+            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
+          } },
+          fields: 'userEnteredFormat(backgroundColor,numberFormat,textFormat,horizontalAlignment,verticalAlignment)',
+      } },
+
+      // Move the two base charts down to make room for the ratio cards —
+      // a no-op (findChartId returns null) on a fresh install, where they
+      // were just created above at these same rows directly.
+      ...(totalsChartId != null ? [{ updateEmbeddedObjectPosition: {
+        objectId: totalsChartId,
+        newPosition: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 10, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+        fields: 'overlayPosition',
+      } }] : []),
+      ...(expenseChartId != null ? [{ updateEmbeddedObjectPosition: {
+        objectId: expenseChartId,
+        newPosition: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 27, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
+        fields: 'overlayPosition',
+      } }] : []),
+
+      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 9, endIndex: 10 }, properties: { pixelSize: 70 }, fields: 'pixelSize' } },
+      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 16, endIndex: 20 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser' } },
+
+      { addChart: { chart: {
+          spec: {
+            title: 'Monthly Trend',
+            basicChart: {
+              chartType: 'LINE', legendPosition: 'BOTTOM_LEGEND', headerCount: 1,
+              domains: [{ domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 16, endColumnIndex: 17 }] } } }],
+              series: [
+                { series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 17, endColumnIndex: 18 }] } }, color: COLORS.income },
+                { series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 18, endColumnIndex: 19 }] } }, color: COLORS.business },
+                { series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 19, endColumnIndex: 20 }] } }, color: COLORS.net },
+              ],
+            },
+          },
+          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 44, columnIndex: 0 }, widthPixels: 900, heightPixels: 320 } },
+      } } },
     );
   }
 
