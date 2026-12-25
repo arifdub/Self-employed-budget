@@ -97,6 +97,7 @@ function breakdownBlock(dashId: number, sourceTab: string, label: string,
         title: label + ' by Category',
         pieChart: {
           legendPosition: 'RIGHT_LEGEND',
+          pieHole: 0.65,
           domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 7, endColumnIndex: 8 }] } },
           series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 8, endColumnIndex: 9 }] } },
         },
@@ -153,6 +154,18 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
       body: JSON.stringify({ requests: [{ deleteSheet: { sheetId: existing['Entries'].properties.sheetId } }] }),
     });
     delete existing['Entries'];
+  }
+
+  // A one-off manual "Pro Dashboard" tab (from a personal Apps Script) is
+  // now fully superseded by the Dashboard tab's own donut-chart, ratio-card
+  // look — delete it the same way, so there's one clean dashboard instead
+  // of two overlapping ones.
+  if (existing['Pro Dashboard']) {
+    await sheetsFetch(`${base}:batchUpdate`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({ requests: [{ deleteSheet: { sheetId: existing['Pro Dashboard'].properties.sheetId } }] }),
+    });
+    delete existing['Pro Dashboard'];
   }
 
   const dashCharts = (existing['Dashboard'] && existing['Dashboard'].charts) || [];
@@ -317,6 +330,7 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
             title: 'Expense Split',
             pieChart: {
               legendPosition: 'RIGHT_LEGEND',
+              pieHole: 0.65,
               domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 3 }] } },
               series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 3 }] } },
             },
