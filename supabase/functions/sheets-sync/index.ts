@@ -8,11 +8,8 @@
    deletes too, not just new entries — and a personal finance app's
    entry count is small enough that this is cheap.
 
-   Also upgrades an older connection in place: if this account connected
-   before the three-tab/Dashboard redesign, the spreadsheet only has the
-   old single "Entries" tab. ensureDashboardAndTabs adds the new tabs
-   alongside it (never touching or deleting the old one) the first time
-   it notices the Dashboard tab is missing its charts.
+   An older connection is upgraded in place: ensureDashboardAndTabs replaces
+   a Dashboard whose layout is out of date and removes superseded tabs.
 
    Silently does nothing if the caller has no sheets_links row — this is
    called opportunistically after every regular sync, whether or not
@@ -30,31 +27,16 @@ const cors = {
 /* ---------- shared Sheets-formatting helpers (duplicated in sheets-connect,
    since each edge function here is deployed as one standalone file) ---------- */
 
-const TAB_NAMES = ['Dashboard', 'Income', 'Business Expenses', 'Home Expenses'];
+const DATA_TABS = ['Income', 'Business Expenses', 'Home Expenses'];
+const TAB_NAMES = ['Dashboard', ...DATA_TABS];
+
+// Bump the version to make every connected sheet rebuild its Dashboard.
+const LAYOUT_VERSION = 'v4';
 
 function hexToRgb(hex: string) {
   const n = parseInt(hex.slice(1), 16);
   return { red: ((n >> 16) & 255) / 255, green: ((n >> 8) & 255) / 255, blue: (n & 255) / 255 };
 }
-
-const COLORS = {
-  navy: hexToRgb('#1A2340'),
-  white: hexToRgb('#FFFFFF'),
-  lightGrey: hexToRgb('#F3EEFF'),
-  grey: hexToRgb('#6B6480'),
-  income: hexToRgb('#10B981'),
-  business: hexToRgb('#F43F5E'),
-  home: hexToRgb('#3B82F6'),
-  net: hexToRgb('#8B5CF6'),
-  disposable: hexToRgb('#F59E0B'),
-  purple: hexToRgb('#6D28D9'),
-  // Pastel card backgrounds for the KPI row (v3 "Pro Dashboard" look).
-  incomeBg: hexToRgb('#DCFCE7'),
-  businessBg: hexToRgb('#FFE4E6'),
-  homeBg: hexToRgb('#DBEAFE'),
-  netBg: hexToRgb('#EDE9FE'),
-  disposableBg: hexToRgb('#FEF3C7'),
-};
 
 async function sheetsFetch(url: string, accessToken: string, init: RequestInit = {}) {
   const res = await fetch(url, {
@@ -66,432 +48,257 @@ async function sheetsFetch(url: string, accessToken: string, init: RequestInit =
   return data;
 }
 
-/* One breakdown block = a category->total table (fed by a live QUERY
-   formula, so it stays correct without any code rewriting it) plus a pie
-   chart of that table. Three of these get stacked in columns H:I of the
-   Dashboard, one each for Income, Business Expenses and Home Expenses. */
-function breakdownBlock(dashId: number, sourceTab: string, label: string,
-  rowTitle: number, rowHeader: number, rowDataStart: number, rowDataEnd: number) {
-  const ref = sourceTab.includes(' ') ? `'${sourceTab}'` : sourceTab;
-  const valueData = [
-    { range: `Dashboard!H${rowTitle + 1}`, values: [[label + ' by category']] },
-    { range: `Dashboard!H${rowHeader + 1}:I${rowHeader + 1}`, values: [['Category', 'Amount (€)']] },
-    { range: `Dashboard!H${rowDataStart + 1}`, values: [[
-      `=QUERY(${ref}!A2:D,"select B, sum(C) where B is not null group by B order by sum(C) desc label sum(C) ''",0)`,
-    ]] },
-  ];
-  const formatRequests = [
-    { repeatCell: {
-        range: { sheetId: dashId, startRowIndex: rowTitle, endRowIndex: rowTitle + 1, startColumnIndex: 7, endColumnIndex: 9 },
-        cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 13, foregroundColor: COLORS.grey } } },
-        fields: 'userEnteredFormat.textFormat',
-    } },
-    { repeatCell: {
-        range: { sheetId: dashId, startRowIndex: rowHeader, endRowIndex: rowHeader + 1, startColumnIndex: 7, endColumnIndex: 9 },
-        cell: { userEnteredFormat: { backgroundColor: COLORS.lightGrey, textFormat: { bold: true, fontSize: 10, foregroundColor: COLORS.grey } } },
-        fields: 'userEnteredFormat(backgroundColor,textFormat)',
-    } },
-    { repeatCell: {
-        range: { sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 8, endColumnIndex: 9 },
-        cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' } } },
-        fields: 'userEnteredFormat.numberFormat',
-    } },
-  ];
-  const chart = { addChart: { chart: {
-      spec: {
-        title: label + ' by Category',
-        pieChart: {
-          legendPosition: 'RIGHT_LEGEND',
-          pieHole: 0.65,
-          domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 7, endColumnIndex: 8 }] } },
-          series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 8, endColumnIndex: 9 }] } },
-        },
-      },
-      position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: rowTitle, columnIndex: 10 }, widthPixels: 420, heightPixels: 280 } },
-  } } };
-  return { valueData, formatRequests, chart };
-}
-
-/* v3 "Pro Dashboard" addition: a Share% column (J) next to a breakdown
-   block's Category/Amount table. Each row divides its own amount by the
-   sum of the whole reserved range (rowDataStart:rowDataEnd) rather than
-   relying on a hardcoded category count or a separate total row — so it
-   stays correct no matter how many categories this account actually has,
-   with no code change needed if that count grows or shrinks. */
-function sharePercentColumn(dashId: number, rowHeader: number, rowDataStart: number, rowDataEnd: number) {
-  const rows: any[][] = [];
-  for (let r = rowDataStart; r < rowDataEnd; r++) {
-    rows.push([`=IF(I${r + 1}="","",IFERROR(I${r + 1}/SUM($I$${rowDataStart + 1}:$I$${rowDataEnd}),""))`]);
-  }
-  return {
-    valueData: [
-      { range: `Dashboard!J${rowHeader + 1}`, values: [['Share']] },
-      { range: `Dashboard!J${rowDataStart + 1}:J${rowDataEnd}`, values: rows },
-    ],
-    formatRequests: [
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: rowHeader, endRowIndex: rowHeader + 1, startColumnIndex: 9, endColumnIndex: 10 },
-          cell: { userEnteredFormat: { backgroundColor: COLORS.lightGrey, textFormat: { bold: true, fontSize: 10, foregroundColor: COLORS.grey } } },
-          fields: 'userEnteredFormat(backgroundColor,textFormat)',
-      } },
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: rowDataStart, endRowIndex: rowDataEnd, startColumnIndex: 9, endColumnIndex: 10 },
-          cell: { userEnteredFormat: { numberFormat: { type: 'PERCENT', pattern: '0.0%' } } },
-          fields: 'userEnteredFormat.numberFormat',
-      } },
-    ],
-  };
-}
-
-async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string) {
-  const base = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`;
-
-  const meta = await sheetsFetch(`${base}?fields=sheets.properties,sheets.charts`, accessToken);
-  const existing: Record<string, any> = {};
-  for (const s of meta.sheets || []) existing[s.properties.title] = s;
-
-  // The old pre-redesign tab, now fully superseded by Income / Business
-  // Expenses / Home Expenses — delete it once it's no longer needed, rather
-  // than leaving a stale, confusing leftover around forever.
-  if (existing['Entries']) {
-    await sheetsFetch(`${base}:batchUpdate`, accessToken, {
-      method: 'POST',
-      body: JSON.stringify({ requests: [{ deleteSheet: { sheetId: existing['Entries'].properties.sheetId } }] }),
-    });
-    delete existing['Entries'];
-  }
-
-  // A one-off manual "Pro Dashboard" tab (from a personal Apps Script) is
-  // now fully superseded by the Dashboard tab's own donut-chart, ratio-card
-  // look — delete it the same way, so there's one clean dashboard instead
-  // of two overlapping ones.
-  if (existing['Pro Dashboard']) {
-    await sheetsFetch(`${base}:batchUpdate`, accessToken, {
-      method: 'POST',
-      body: JSON.stringify({ requests: [{ deleteSheet: { sheetId: existing['Pro Dashboard'].properties.sheetId } }] }),
-    });
-    delete existing['Pro Dashboard'];
-  }
-
-  const dashCharts = (existing['Dashboard'] && existing['Dashboard'].charts) || [];
-  const chartTitle = (c: any) => c?.spec?.title;
-  const findChartId = (title: string) => {
-    const c = dashCharts.find((x: any) => chartTitle(x) === title);
-    return c ? c.chartId : null;
-  };
-  const hasBaseCharts = dashCharts.some((c: any) => chartTitle(c) === 'Totals Overview');
-  const hasBreakdownCharts = dashCharts.some((c: any) => chartTitle(c) === 'Income by Category');
-  const hasV3 = dashCharts.some((c: any) => chartTitle(c) === 'Monthly Trend');
-  if (hasBaseCharts && hasBreakdownCharts && hasV3) return; // fully set up already
-
-  const missing = TAB_NAMES.filter(t => !existing[t]);
-  const sheetIds: Record<string, number> = {};
-  for (const t of TAB_NAMES) if (existing[t]) sheetIds[t] = existing[t].properties.sheetId;
-
-  if (missing.length) {
-    const addRes = await sheetsFetch(`${base}:batchUpdate`, accessToken, {
-      method: 'POST',
-      body: JSON.stringify({ requests: missing.map(title => ({ addSheet: { properties: { title } } })) }),
-    });
-    (addRes.replies || []).forEach((r: any, i: number) => { sheetIds[missing[i]] = r.addSheet.properties.sheetId; });
-  }
-
-  const dashId = sheetIds['Dashboard'], incId = sheetIds['Income'];
-  const bizId = sheetIds['Business Expenses'], homeId = sheetIds['Home Expenses'];
-
-  const incomeBreakdown = breakdownBlock(dashId, 'Income', 'Income', 2, 3, 4, 29);
-  const bizBreakdown = breakdownBlock(dashId, 'Business Expenses', 'Business Expenses', 31, 32, 33, 58);
-  const homeBreakdown = breakdownBlock(dashId, 'Home Expenses', 'Home Expenses', 60, 61, 62, 87);
-
-  const valueData: any[] = [];
-  if (!hasBaseCharts) {
-    valueData.push(
-      { range: 'Income!A1:D1', values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
-      { range: "'Business Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
-      { range: "'Home Expenses'!A1:D1", values: [['Date', 'Category', 'Amount (€)', 'Payment method']] },
-      { range: 'Dashboard!A1', values: [['📊 SE Budget — Dashboard']] },
-      { range: 'Dashboard!A2', values: [['Live summary — updates automatically whenever SE Budget syncs']] },
-      { range: 'Dashboard!A4:E4', values: [['Total Income', 'Business Costs', 'Home Costs', 'Net Income', 'Disposable Income']] },
-      { range: 'Dashboard!A5:E5', values: [[
-        '=SUM(Income!C2:C)',
-        "=SUM('Business Expenses'!C2:C)",
-        "=SUM('Home Expenses'!C2:C)",
-        '=A5-B5',
-        '=D5-C5',
-      ]] },
-    );
-  }
-  if (!hasBreakdownCharts) {
-    valueData.push(...incomeBreakdown.valueData, ...bizBreakdown.valueData, ...homeBreakdown.valueData);
-  }
-  if (valueData.length) {
-    await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
-      method: 'POST',
-      body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: valueData }),
-    });
-  }
-
-  const dataTabFormatting = (sheetId: number) => ([
-    { repeatCell: {
-        range: { sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 4 },
-        cell: { userEnteredFormat: {
-          backgroundColor: COLORS.navy,
-          textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 11 },
+function dataTabRequests(sheetId: number, tabColor: string) {
+  const width = (col: number, pixelSize: number) => ({ updateDimensionProperties: {
+    range: { sheetId, dimension: 'COLUMNS', startIndex: col, endIndex: col + 1 }, properties: { pixelSize }, fields: 'pixelSize',
+  } });
+  const numberFormat = (col: number, type: string, pattern: string) => ({ repeatCell: {
+    range: { sheetId, startRowIndex: 1, startColumnIndex: col, endColumnIndex: col + 1 },
+    cell: { userEnteredFormat: { numberFormat: { type, pattern } } },
+    fields: 'userEnteredFormat.numberFormat',
+  } });
+  return [
+    { updateCells: {
+      start: { sheetId, rowIndex: 0, columnIndex: 0 },
+      rows: [{ values: ['Date', 'Category', 'Amount (€)', 'Payment method'].map(t => ({
+        userEnteredValue: { stringValue: t },
+        userEnteredFormat: {
+          backgroundColor: hexToRgb('#1A2340'),
+          textFormat: { bold: true, foregroundColor: hexToRgb('#FFFFFF'), fontSize: 11 },
           horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-        } },
-        fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+        },
+      })) }],
+      fields: 'userEnteredValue,userEnteredFormat',
     } },
     { updateSheetProperties: {
-        properties: { sheetId, gridProperties: { frozenRowCount: 1 } },
-        fields: 'gridProperties.frozenRowCount',
+      properties: { sheetId, tabColor: hexToRgb(tabColor), gridProperties: { frozenRowCount: 1 } },
+      fields: 'tabColor,gridProperties.frozenRowCount',
     } },
-    { repeatCell: {
-        range: { sheetId, startRowIndex: 1, endRowIndex: 2000, startColumnIndex: 0, endColumnIndex: 1 },
-        cell: { userEnteredFormat: { numberFormat: { type: 'DATE', pattern: 'dd mmm yyyy' } } },
-        fields: 'userEnteredFormat.numberFormat',
-    } },
-    { repeatCell: {
-        range: { sheetId, startRowIndex: 1, endRowIndex: 2000, startColumnIndex: 2, endColumnIndex: 3 },
-        cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' } } },
-        fields: 'userEnteredFormat.numberFormat',
-    } },
-    { addBanding: {
-        bandedRange: {
-          range: { sheetId, startRowIndex: 0, endRowIndex: 2000, startColumnIndex: 0, endColumnIndex: 4 },
-          rowProperties: { headerColor: COLORS.navy, firstBandColor: COLORS.white, secondBandColor: COLORS.lightGrey },
-        },
-    } },
-    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 110 }, fields: 'pixelSize' } },
-    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 1, endIndex: 2 }, properties: { pixelSize: 170 }, fields: 'pixelSize' } },
-    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 2, endIndex: 3 }, properties: { pixelSize: 110 }, fields: 'pixelSize' } },
-    { updateDimensionProperties: { range: { sheetId, dimension: 'COLUMNS', startIndex: 3, endIndex: 4 }, properties: { pixelSize: 140 }, fields: 'pixelSize' } },
-  ]);
-  const tabColor = (sheetId: number, color: any) => ({ updateSheetProperties: { properties: { sheetId, tabColor: color }, fields: 'tabColor' } });
-  const fg = (row0: number, row1: number, col0: number, col1: number, color: any) => ({
-    repeatCell: {
-      range: { sheetId: dashId, startRowIndex: row0, endRowIndex: row1, startColumnIndex: col0, endColumnIndex: col1 },
-      cell: { userEnteredFormat: { textFormat: { foregroundColor: color } } },
-      fields: 'userEnteredFormat.textFormat.foregroundColor',
-    },
-  });
+    numberFormat(0, 'DATE', 'dd mmm yyyy'),
+    numberFormat(2, 'CURRENCY', '€#,##0.00'),
+    { addBanding: { bandedRange: {
+      range: { sheetId, startRowIndex: 0, startColumnIndex: 0, endColumnIndex: 4 },
+      rowProperties: { headerColor: hexToRgb('#1A2340'), firstBandColor: hexToRgb('#FFFFFF'), secondBandColor: hexToRgb('#F3EEFF') },
+    } } },
+    width(0, 110), width(1, 170), width(2, 110), width(3, 140),
+  ];
+}
 
+/* The whole Dashboard tab as one list of requests. Every range is A1 text,
+   so the layout can be read straight off the grid. categoryCounts is how
+   many rows each category table needs: [income, business, home]. */
+function dashboardRequests(sheetId: number, categoryCounts: number[], signature: string) {
+  const NAVY = '#14213D', WHITE = '#FFFFFF', TEXT = '#172033';
+  const EURO = { type: 'CURRENCY', pattern: '€#,##0.00' };
+  const counts = categoryCounts.map(n => Math.max(n, 1));
+  const footerRow = Math.max(41, 28 + Math.max(...counts) + 2);
   const requests: any[] = [];
 
-  if (!hasBaseCharts) {
-    requests.push(
-      ...dataTabFormatting(incId), tabColor(incId, COLORS.income),
-      ...dataTabFormatting(bizId), tabColor(bizId, COLORS.business),
-      ...dataTabFormatting(homeId), tabColor(homeId, COLORS.home),
+  const grid = (a1: string) => {
+    const [from, to = from] = a1.split(':');
+    const cell = (ref: string) => ({ col: ref.charCodeAt(0) - 65, row: Number(ref.slice(1)) - 1 });
+    const a = cell(from), b = cell(to);
+    return { sheetId, startRowIndex: a.row, endRowIndex: b.row + 1, startColumnIndex: a.col, endColumnIndex: b.col + 1 };
+  };
+  const put = (a1: string, value: string) => requests.push({ updateCells: {
+    range: grid(a1),
+    rows: [{ values: [{ userEnteredValue: value.startsWith('=') ? { formulaValue: value } : { stringValue: value } }] }],
+    fields: 'userEnteredValue',
+  } });
+  const merge = (a1: string) => requests.push({ mergeCells: { range: grid(a1), mergeType: 'MERGE_ALL' } });
+  const style = (a1: string, o: { bg?: string; color?: string; size?: number; bold?: boolean; align?: string; number?: any }) => {
+    const format: any = {
+      textFormat: { fontFamily: 'Arial', foregroundColor: hexToRgb(o.color || TEXT), fontSize: o.size || 10, bold: !!o.bold },
+      verticalAlignment: 'MIDDLE',
+    };
+    if (o.bg) format.backgroundColor = hexToRgb(o.bg);
+    if (o.align) format.horizontalAlignment = o.align;
+    if (o.number) format.numberFormat = o.number;
+    requests.push({ repeatCell: {
+      range: grid(a1), cell: { userEnteredFormat: format }, fields: `userEnteredFormat(${Object.keys(format).join(',')})`,
+    } });
+  };
+  const size = (dimension: string, endIndex: number, pixelSize: number) => requests.push({ updateDimensionProperties: {
+    range: { sheetId, dimension, startIndex: 0, endIndex }, properties: { pixelSize }, fields: 'pixelSize',
+  } });
 
-      { updateSheetProperties: { properties: { sheetId: dashId, index: 0 }, fields: 'index' } },
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 6 },
-          cell: { userEnteredFormat: {
-            backgroundColor: COLORS.purple,
-            textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 20 },
-            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-          } },
-          fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
-      } },
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: 1, endRowIndex: 2, startColumnIndex: 0, endColumnIndex: 6 },
-          cell: { userEnteredFormat: {
-            backgroundColor: COLORS.lightGrey,
-            textFormat: { italic: true, foregroundColor: COLORS.grey, fontSize: 10 },
-            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-          } },
-          fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
-      } },
-      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 44 }, fields: 'pixelSize' } },
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 },
-          cell: { userEnteredFormat: { textFormat: { bold: true, fontSize: 11, foregroundColor: COLORS.grey }, horizontalAlignment: 'CENTER' } },
-          fields: 'userEnteredFormat(textFormat,horizontalAlignment)',
-      } },
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 },
-          cell: { userEnteredFormat: { numberFormat: { type: 'CURRENCY', pattern: '€#,##0.00' }, textFormat: { bold: true, fontSize: 18 }, horizontalAlignment: 'CENTER' } },
-          fields: 'userEnteredFormat(numberFormat,textFormat,horizontalAlignment)',
-      } },
-      fg(4, 5, 0, 1, COLORS.income), fg(4, 5, 1, 2, COLORS.business), fg(4, 5, 2, 3, COLORS.home),
-      fg(4, 5, 3, 4, COLORS.net), fg(4, 5, 4, 5, COLORS.disposable),
-      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 0, endIndex: 6 }, properties: { pixelSize: 150 }, fields: 'pixelSize' } },
+  requests.push({ addSheet: { properties: {
+    sheetId, title: 'Dashboard', index: 0, tabColor: hexToRgb(NAVY),
+    gridProperties: { rowCount: footerRow + 20, columnCount: 26, frozenRowCount: 3, hideGridlines: true },
+  } } });
+  size('COLUMNS', 15, 85);
+  size('ROWS', footerRow + 1, 25);
+  style(`A1:O${footerRow + 1}`, { bg: '#F1F5F9' });
 
-      { addChart: { chart: {
-          spec: {
-            title: 'Totals Overview',
-            basicChart: {
-              chartType: 'COLUMN', legendPosition: 'NO_LEGEND',
-              domains: [{ domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 5 }] } } }],
-              series: [{ series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 5 }] } }, targetAxis: 'LEFT_AXIS' }],
-            },
-          },
-          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 10, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-      } } },
-      { addChart: { chart: {
-          spec: {
-            title: 'Expense Split',
-            pieChart: {
-              legendPosition: 'RIGHT_LEGEND',
-              pieHole: 0.65,
-              domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 1, endColumnIndex: 3 }] } },
-              series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 3 }] } },
-            },
-          },
-          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 27, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-      } } },
-    );
+  merge('A1:O2');
+  put('A1', 'SE Budget  |  Financial Overview');
+  style('A1:O2', { bg: NAVY, color: WHITE, size: 23, bold: true, align: 'CENTER' });
+  merge('A3:O3');
+  put('A3', 'PERSONAL & BUSINESS FINANCE  •  LIVE SUMMARY');
+  style('A3:O3', { color: '#64748B', align: 'CENTER' });
+
+  for (const [first, last, title, formula, bg, color] of [
+    ['A', 'C', 'TOTAL INCOME', '=SUM(Income!C2:C)', '#DCFCE7', '#15803D'],
+    ['D', 'F', 'BUSINESS COSTS', "=SUM('Business Expenses'!C2:C)", '#FFE4E6', '#BE123C'],
+    ['G', 'I', 'HOME COSTS', "=SUM('Home Expenses'!C2:C)", '#DBEAFE', '#1D4ED8'],
+    ['J', 'L', 'NET INCOME', '=A6-D6', '#EDE9FE', '#6D28D9'],
+    ['M', 'O', 'DISPOSABLE INCOME', '=J6-G6', '#FEF3C7', '#B45309'],
+  ]) {
+    merge(`${first}5:${last}5`);
+    put(`${first}5`, title);
+    style(`${first}5:${last}5`, { bg, color, bold: true, align: 'CENTER' });
+    merge(`${first}6:${last}8`);
+    put(`${first}6`, formula);
+    style(`${first}6:${last}8`, { bg, color, size: 24, bold: true, align: 'CENTER', number: EURO });
   }
 
-  if (!hasBreakdownCharts) {
-    requests.push(
-      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 7, endIndex: 8 }, properties: { pixelSize: 170 }, fields: 'pixelSize' } },
-      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 8, endIndex: 9 }, properties: { pixelSize: 120 }, fields: 'pixelSize' } },
-      ...incomeBreakdown.formatRequests, incomeBreakdown.chart,
-      ...bizBreakdown.formatRequests, bizBreakdown.chart,
-      ...homeBreakdown.formatRequests, homeBreakdown.chart,
-    );
+  for (const [first, last, title, formula] of [
+    ['A', 'E', 'BUSINESS PROFIT MARGIN', '=IFERROR(J6/A6,0)'],
+    ['F', 'J', 'TOTAL EXPENSE RATIO', '=IFERROR((D6+G6)/A6,0)'],
+    ['K', 'O', 'DISPOSABLE INCOME RATIO', '=IFERROR(M6/A6,0)'],
+  ]) {
+    merge(`${first}10:${last}10`);
+    put(`${first}10`, title);
+    style(`${first}10:${last}10`, { bg: NAVY, color: WHITE, bold: true, align: 'CENTER' });
+    merge(`${first}11:${last}12`);
+    put(`${first}11`, formula);
+    style(`${first}11:${last}12`, { bg: WHITE, size: 22, bold: true, align: 'CENTER', number: { type: 'PERCENT', pattern: '0.0%' } });
   }
 
-  // v3 "Pro Dashboard" look: pastel KPI card backgrounds, 3 ratio cards,
-  // a Share% column on each breakdown table, and a Monthly Trend chart —
-  // gated on its own marker so an account that already has the base
-  // dashboard and breakdown charts (from before this was added) gets
-  // upgraded in place, in one more pass, without redoing or duplicating
-  // any of the earlier work.
-  // The Share% column is recomputed every sync (not gated on hasV3) since
-  // its formulas are cheap to rewrite and this is the one part of the v3
-  // upgrade most likely to need a bugfix down the line — gating it would
-  // leave any already-upgraded account stuck with whatever version first
-  // ran, with no way to pick up a fix short of deleting the chart marker.
-  const incomeShare = sharePercentColumn(dashId, 3, 4, 29);
-  const bizShare = sharePercentColumn(dashId, 32, 33, 58);
-  const homeShare = sharePercentColumn(dashId, 61, 62, 87);
-  await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
-    method: 'POST',
-    body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: [
-      ...incomeShare.valueData, ...bizShare.valueData, ...homeShare.valueData,
-    ] }),
+  // Hidden helper columns: Q:R feed two charts, T:Y hold each category list.
+  ([['Category', 'Amount'], ['Income', '=A6'], ['Business', '=D6'], ['Home', '=G6'], ['Net income', '=J6'], ['Disposable', '=M6']])
+    .forEach(([label, value], i) => { put(`Q${i + 1}`, label); put(`R${i + 1}`, value); });
+  style('R2:R6', { number: { type: 'CURRENCY', pattern: '€#,##0' } });
+  put('Q10', 'Business'); put('R10', '=D6');
+  put('Q11', 'Home'); put('R11', '=G6');
+  put('Z1', signature);
+
+  ([
+    ['A', 'B', 'C', 'D', 'T', 'U', 'INCOME BY CATEGORY', 'Income', '#047857'],
+    ['F', 'G', 'H', 'I', 'V', 'W', 'BUSINESS EXPENSES', 'Business Expenses', '#1D4ED8'],
+    ['K', 'L', 'M', 'N', 'X', 'Y', 'HOME EXPENSES', 'Home Expenses', '#B45309'],
+  ]).forEach(([name, nameEnd, amount, share, srcName, srcAmount, title, tab, color], t) => {
+    const total = 28 + counts[t];
+    put(`${srcName}1`, `=IFERROR(QUERY('${tab}'!A2:D,"select B, sum(C) where B is not null group by B order by sum(C) desc label sum(C) ''",0),"")`);
+
+    merge(`${name}26:${share}26`);
+    put(`${name}26`, title);
+    style(`${name}26:${share}26`, { bg: color, color: WHITE, bold: true });
+    put(`${name}27`, 'Category'); put(`${amount}27`, 'Amount'); put(`${share}27`, 'Share');
+    style(`${name}27:${nameEnd}27`, { bg: '#E2E8F0', bold: true });
+    style(`${amount}27:${share}27`, { bg: '#E2E8F0', bold: true, align: 'RIGHT' });
+
+    for (let i = 0; i < counts[t]; i++) {
+      const row = 28 + i, bg = i % 2 === 0 ? WHITE : '#F8FAFC';
+      merge(`${name}${row}:${nameEnd}${row}`);
+      put(`${name}${row}`, `=${srcName}${i + 1}&""`);
+      put(`${amount}${row}`, `=N(${srcAmount}${i + 1})`);
+      put(`${share}${row}`, `=IFERROR(${amount}${row}/${amount}${total},0)`);
+      style(`${name}${row}:${nameEnd}${row}`, { bg });
+      style(`${amount}${row}`, { bg, number: EURO });
+      style(`${share}${row}`, { bg, number: { type: 'PERCENT', pattern: '0.0%' } });
+    }
+
+    merge(`${name}${total}:${nameEnd}${total}`);
+    put(`${name}${total}`, 'TOTAL');
+    put(`${amount}${total}`, `=SUM(${amount}28:${amount}${total - 1})`);
+    put(`${share}${total}`, `=SUM(${share}28:${share}${total - 1})`);
+    style(`${name}${total}:${nameEnd}${total}`, { bg: color, color: WHITE, bold: true });
+    style(`${amount}${total}`, { bg: color, color: WHITE, bold: true, number: EURO });
+    style(`${share}${total}`, { bg: color, color: WHITE, bold: true, number: { type: 'PERCENT', pattern: '0%' } });
   });
-  requests.push(...incomeShare.formatRequests, ...bizShare.formatRequests, ...homeShare.formatRequests);
 
-  if (!hasV3) {
-    await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
-      method: 'POST',
-      body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: [
-        // Written to each merge's top-left cell only — mergeCells (below)
-        // discards every other cell's content, so anything written
-        // elsewhere in the merged range would just get wiped out.
-        { range: 'Dashboard!A7', values: [['BUSINESS PROFIT MARGIN']] },
-        { range: 'Dashboard!C7', values: [['TOTAL EXPENSE RATIO']] },
-        { range: 'Dashboard!E7', values: [['DISPOSABLE INCOME RATIO']] },
-        { range: 'Dashboard!A8', values: [['=IFERROR(D5/A5,0)']] },
-        { range: 'Dashboard!C8', values: [['=IFERROR((B5+C5)/A5,0)']] },
-        { range: 'Dashboard!E8', values: [['=IFERROR(E5/A5,0)']] },
+  merge(`A${footerRow}:O${footerRow}`);
+  put(`A${footerRow}`, 'SE BUDGET  •  LIVE FINANCIAL REPORT');
+  style(`A${footerRow}:O${footerRow}`, { bg: NAVY, color: WHITE, align: 'CENTER' });
 
-        // Monthly Trend helper table (hidden columns Q:T): this year's
-        // income / combined costs / net income, one row per month, fed by
-        // SUMIFS against each data tab's own Date/Amount columns.
-        { range: 'Dashboard!Q1', values: [['Year']] },
-        { range: 'Dashboard!R1', values: [['=YEAR(TODAY())']] },
-        { range: 'Dashboard!Q2:T2', values: [['Month', 'Income', 'Total Costs', 'Net Income']] },
-        { range: 'Dashboard!Q3:T14', values: Array.from({ length: 12 }, (_, i) => {
-          const m = i + 1;
-          const start = `DATE($R$1,${m},1)`;
-          const end = `EDATE(DATE($R$1,${m},1),1)`;
-          return [
-            `=TEXT(${start},"mmm")`,
-            `=SUMIFS(Income!C:C,Income!A:A,">="&${start},Income!A:A,"<"&${end})`,
-            `=SUMIFS('Business Expenses'!C:C,'Business Expenses'!A:A,">="&${start},'Business Expenses'!A:A,"<"&${end})+SUMIFS('Home Expenses'!C:C,'Home Expenses'!A:A,">="&${start},'Home Expenses'!A:A,"<"&${end})`,
-            `=R${3 + i}-S${3 + i}`,
-          ];
-        }) },
-      ] }),
-    });
+  const source = (a1: string) => ({ sourceRange: { sources: [grid(a1)] } });
+  const chart = (title: string, columnIndex: number, spec: any) => requests.push({ addChart: { chart: {
+    spec: {
+      title, fontName: 'Arial', backgroundColor: hexToRgb(WHITE),
+      titleTextFormat: { fontFamily: 'Arial', fontSize: 15, bold: true, foregroundColor: hexToRgb(NAVY) },
+      // The helper columns are hidden, and charts skip hidden cells by default.
+      hiddenDimensionStrategy: 'SHOW_ALL',
+      ...spec,
+    },
+    position: { overlayPosition: { anchorCell: { sheetId, rowIndex: 13, columnIndex }, widthPixels: 415, heightPixels: 285 } },
+  } } });
+  const donut = (names: string, amounts: string) => ({ pieChart: {
+    legendPosition: 'RIGHT_LEGEND', pieHole: 0.65, domain: source(names), series: source(amounts),
+  } });
+  chart('Financial Overview', 0, { basicChart: {
+    chartType: 'COLUMN', legendPosition: 'NO_LEGEND', headerCount: 1,
+    domains: [{ domain: source('Q1:Q6') }],
+    series: [{ series: source('R1:R6'), targetAxis: 'LEFT_AXIS', color: hexToRgb('#10B981') }],
+  } });
+  chart('Income Sources', 5, donut(`T1:T${counts[0]}`, `U1:U${counts[0]}`));
+  chart('Expense Distribution', 10, donut('Q10:Q11', 'R10:R11'));
 
-    const bg = (col0: number, col1: number, color: any) => ({
-      repeatCell: {
-        range: { sheetId: dashId, startRowIndex: 3, endRowIndex: 5, startColumnIndex: col0, endColumnIndex: col1 },
-        cell: { userEnteredFormat: { backgroundColor: color } },
-        fields: 'userEnteredFormat.backgroundColor',
-      },
-    });
+  requests.push({ updateDimensionProperties: {
+    range: { sheetId, dimension: 'COLUMNS', startIndex: 15, endIndex: 26 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser',
+  } });
+  return requests;
+}
 
-    const totalsChartId = findChartId('Totals Overview');
-    const expenseChartId = findChartId('Expense Split');
+/* Makes sure the data tabs exist and the Dashboard matches the current
+   layout. The Dashboard is replaced only when the layout version or a
+   category count changes; otherwise its formulas keep it live. Everything
+   goes in one batchUpdate, which Google applies completely or not at all. */
+async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string, categoryCounts: number[]) {
+  const base = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}`;
+  const meta = await sheetsFetch(`${base}?fields=sheets.properties`, accessToken);
+  const existing: Record<string, any> = {};
+  for (const s of meta.sheets || []) existing[s.properties.title] = s.properties;
 
-    requests.push(
-      bg(0, 1, COLORS.incomeBg), bg(1, 2, COLORS.businessBg), bg(2, 3, COLORS.homeBg),
-      bg(3, 4, COLORS.netBg), bg(4, 5, COLORS.disposableBg),
+  const used = new Set(Object.values(existing).map((p: any) => p.sheetId));
+  const newId = () => {
+    let id = 0;
+    do { id = 1 + Math.floor(Math.random() * 2000000000); } while (used.has(id));
+    used.add(id);
+    return id;
+  };
 
-      // Ratio cards: a navy label row + a big percentage value row, in 3
-      // pairs spanning the same A:F width as the title banner.
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 0, endColumnIndex: 2 }, mergeType: 'MERGE_ALL' } },
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 2, endColumnIndex: 4 }, mergeType: 'MERGE_ALL' } },
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 4, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 0, endColumnIndex: 2 }, mergeType: 'MERGE_ALL' } },
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 2, endColumnIndex: 4 }, mergeType: 'MERGE_ALL' } },
-      { mergeCells: { range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 4, endColumnIndex: 6 }, mergeType: 'MERGE_ALL' } },
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: 6, endRowIndex: 7, startColumnIndex: 0, endColumnIndex: 6 },
-          cell: { userEnteredFormat: {
-            backgroundColor: COLORS.navy,
-            textFormat: { bold: true, foregroundColor: COLORS.white, fontSize: 10 },
-            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-          } },
-          fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
-      } },
-      { repeatCell: {
-          range: { sheetId: dashId, startRowIndex: 7, endRowIndex: 8, startColumnIndex: 0, endColumnIndex: 6 },
-          cell: { userEnteredFormat: {
-            backgroundColor: COLORS.white,
-            numberFormat: { type: 'PERCENT', pattern: '0.0%' },
-            textFormat: { bold: true, fontSize: 20, foregroundColor: COLORS.purple },
-            horizontalAlignment: 'CENTER', verticalAlignment: 'MIDDLE',
-          } },
-          fields: 'userEnteredFormat(backgroundColor,numberFormat,textFormat,horizontalAlignment,verticalAlignment)',
-      } },
-
-      // Move the two base charts down to make room for the ratio cards —
-      // a no-op (findChartId returns null) on a fresh install, where they
-      // were just created above at these same rows directly.
-      ...(totalsChartId != null ? [{ updateEmbeddedObjectPosition: {
-        objectId: totalsChartId,
-        newPosition: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 10, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-        fields: 'anchorCell,widthPixels,heightPixels',
-      } }] : []),
-      ...(expenseChartId != null ? [{ updateEmbeddedObjectPosition: {
-        objectId: expenseChartId,
-        newPosition: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 27, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-        fields: 'anchorCell,widthPixels,heightPixels',
-      } }] : []),
-
-      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 9, endIndex: 10 }, properties: { pixelSize: 70 }, fields: 'pixelSize' } },
-      { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 16, endIndex: 20 }, properties: { hiddenByUser: true }, fields: 'hiddenByUser' } },
-
-      { addChart: { chart: {
-          spec: {
-            title: 'Monthly Trend',
-            basicChart: {
-              chartType: 'LINE', legendPosition: 'BOTTOM_LEGEND', headerCount: 1,
-              domains: [{ domain: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 16, endColumnIndex: 17 }] } } }],
-              series: [
-                { series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 17, endColumnIndex: 18 }] } }, color: COLORS.income },
-                { series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 18, endColumnIndex: 19 }] } }, color: COLORS.business },
-                { series: { sourceRange: { sources: [{ sheetId: dashId, startRowIndex: 1, endRowIndex: 14, startColumnIndex: 19, endColumnIndex: 20 }] } }, color: COLORS.net },
-              ],
-            },
-          },
-          position: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 44, columnIndex: 0 }, widthPixels: 900, heightPixels: 320 } },
-      } } },
-    );
+  const signature = [LAYOUT_VERSION, ...categoryCounts].join(':');
+  let current = '';
+  if (existing['Dashboard']) {
+    // Unreadable just means it isn't our current layout, so rebuild it.
+    const cell = await sheetsFetch(`${base}/values/Dashboard!Z1`, accessToken).catch(() => ({}));
+    current = cell.values?.[0]?.[0] || '';
   }
+  const rebuild = current !== signature;
 
-  if (requests.length) {
-    await sheetsFetch(`${base}:batchUpdate`, accessToken, { method: 'POST', body: JSON.stringify({ requests }) });
+  const requests: any[] = [];
+  const tabColors = ['#10B981', '#F43F5E', '#3B82F6'];
+  DATA_TABS.forEach((title, i) => {
+    const props = existing[title];
+    if (props?.gridProperties?.frozenRowCount) return; // already formatted
+    const sheetId = props ? props.sheetId : newId();
+    if (!props) requests.push({ addSheet: { properties: { sheetId, title } } });
+    requests.push(...dataTabRequests(sheetId, tabColors[i]));
+  });
+  for (const title of ['Entries', 'Pro Dashboard', ...(rebuild ? ['Dashboard'] : [])]) {
+    if (existing[title]) requests.push({ deleteSheet: { sheetId: existing[title].sheetId } });
   }
+  if (rebuild) requests.push(...dashboardRequests(newId(), categoryCounts, signature));
+  if (!requests.length) return;
+  await sheetsFetch(`${base}:batchUpdate`, accessToken, { method: 'POST', body: JSON.stringify({ requests }) });
+
+  if (!rebuild) return;
+  // Pie slices have no colour setting in the API; they follow the theme.
+  // Purely cosmetic, so a failure here must not stop the sync.
+  const theme = {
+    TEXT: '#000000', BACKGROUND: '#FFFFFF', LINK: '#1155CC', ACCENT1: '#2563EB', ACCENT2: '#10B981',
+    ACCENT3: '#F59E0B', ACCENT4: '#8B5CF6', ACCENT5: '#EC4899', ACCENT6: '#06B6D4',
+  };
+  await sheetsFetch(`${base}:batchUpdate`, accessToken, { method: 'POST', body: JSON.stringify({ requests: [{
+    updateSpreadsheetProperties: {
+      properties: { spreadsheetTheme: {
+        primaryFontFamily: 'Arial',
+        themeColors: Object.entries(theme).map(([colorType, hex]) => ({ colorType, color: { rgbColor: hexToRgb(hex) } })),
+      } },
+      fields: 'spreadsheetTheme',
+    },
+  }] }) }).catch(err => console.error('theme colours not applied', err));
 }
 
 Deno.serve(async (req) => {
@@ -559,11 +366,7 @@ Deno.serve(async (req) => {
 
     const spreadsheetId = link.spreadsheet_id;
 
-    // 2. Make sure the three tabs + Dashboard exist and are formatted — a
-    // no-op after the first time this ever runs for a given spreadsheet.
-    await ensureDashboardAndTabs(spreadsheetId, tok.access_token);
-
-    // 3. This account's current entries, split by type into the three tabs.
+    // 2. This account's current entries, split by type into the three tabs.
     // Supabase/PostgREST caps a single query at 1000 rows by default, so an
     // account with more entries than that needs paging through — otherwise
     // everything past the 1000th-oldest entry silently never gets fetched,
@@ -601,6 +404,10 @@ Deno.serve(async (req) => {
       const tab = e.type === 'income' ? 'Income' : e.type === 'business' ? 'Business Expenses' : 'Home Expenses';
       byTab[tab].push(toRow(e));
     }
+
+    // 3. Tabs and Dashboard, sized to the categories actually in use.
+    const categoryCounts = DATA_TABS.map(tab => new Set(byTab[tab].map(row => row[1]).filter(Boolean)).size);
+    await ensureDashboardAndTabs(spreadsheetId, tok.access_token, categoryCounts);
 
     const base = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values`;
     const headers = { 'Authorization': 'Bearer ' + tok.access_token, 'Content-Type': 'application/json' };
