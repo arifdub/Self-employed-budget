@@ -116,7 +116,7 @@ function breakdownBlock(dashId: number, sourceTab: string, label: string,
 function sharePercentColumn(dashId: number, rowHeader: number, rowDataStart: number, rowDataEnd: number) {
   const rows: any[][] = [];
   for (let r = rowDataStart; r < rowDataEnd; r++) {
-    rows.push([`=IFERROR(I${r + 1}/SUM($I$${rowDataStart + 1}:$I$${rowDataEnd}),"")`]);
+    rows.push([`=IF(I${r + 1}="","",IFERROR(I${r + 1}/SUM($I$${rowDataStart + 1}:$I$${rowDataEnd}),""))`]);
   }
   return {
     valueData: [
@@ -356,16 +356,26 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
   // dashboard and breakdown charts (from before this was added) gets
   // upgraded in place, in one more pass, without redoing or duplicating
   // any of the earlier work.
-  if (!hasV3) {
-    const incomeShare = sharePercentColumn(dashId, 3, 4, 29);
-    const bizShare = sharePercentColumn(dashId, 32, 33, 58);
-    const homeShare = sharePercentColumn(dashId, 61, 62, 87);
+  // The Share% column is recomputed every sync (not gated on hasV3) since
+  // its formulas are cheap to rewrite and this is the one part of the v3
+  // upgrade most likely to need a bugfix down the line — gating it would
+  // leave any already-upgraded account stuck with whatever version first
+  // ran, with no way to pick up a fix short of deleting the chart marker.
+  const incomeShare = sharePercentColumn(dashId, 3, 4, 29);
+  const bizShare = sharePercentColumn(dashId, 32, 33, 58);
+  const homeShare = sharePercentColumn(dashId, 61, 62, 87);
+  await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
+    method: 'POST',
+    body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: [
+      ...incomeShare.valueData, ...bizShare.valueData, ...homeShare.valueData,
+    ] }),
+  });
+  requests.push(...incomeShare.formatRequests, ...bizShare.formatRequests, ...homeShare.formatRequests);
 
+  if (!hasV3) {
     await sheetsFetch(`${base}/values:batchUpdate`, accessToken, {
       method: 'POST',
       body: JSON.stringify({ valueInputOption: 'USER_ENTERED', data: [
-        ...incomeShare.valueData, ...bizShare.valueData, ...homeShare.valueData,
-
         // Written to each merge's top-left cell only — mergeCells (below)
         // discards every other cell's content, so anything written
         // elsewhere in the merged range would just get wiped out.
@@ -410,7 +420,6 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
     requests.push(
       bg(0, 1, COLORS.incomeBg), bg(1, 2, COLORS.businessBg), bg(2, 3, COLORS.homeBg),
       bg(3, 4, COLORS.netBg), bg(4, 5, COLORS.disposableBg),
-      ...incomeShare.formatRequests, ...bizShare.formatRequests, ...homeShare.formatRequests,
 
       // Ratio cards: a navy label row + a big percentage value row, in 3
       // pairs spanning the same A:F width as the title banner.
