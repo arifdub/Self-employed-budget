@@ -1,0 +1,78 @@
+name: Deploy Supabase functions
+
+on:
+  push:
+    branches: [main]
+    paths: ['supabase/functions/**']
+  workflow_dispatch:
+    inputs:
+      functions:
+        description: Functions to deploy, separated by spaces
+        required: true
+        default: sheets-sync sheets-connect
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-functions
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PROJECT_REF: wfuvnnpjsajiotmukwws
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Deploy
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          REQUESTED: ${{ inputs.functions }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Add the SUPABASE_ACCESS_TOKEN secret in GitHub: Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+          if [ -n "$REQUESTED" ]; then
+            names=$REQUESTED
+          else
+            git cat-file -e "$BEFORE^{commit}" 2>/dev/null || BEFORE=HEAD^
+            names=$(git diff --name-only "$BEFORE" HEAD -- supabase/functions | cut -d/ -f3 | sort -u)
+          fi
+
+          # A plain deploy would reset "Verify JWT" to on, so keep each function's live setting.
+          live=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            "https://api.supabase.com/v1/projects/$PROJECT_REF/functions")
+
+          for name in $names; do
+            if [[ ! "$name" =~ ^[a-z0-9-]+$ ]]; then
+              echo "::error::Invalid function name: $name"
+              exit 1
+            fi
+            if [ ! -f "supabase/functions/$name/index.ts" ]; then
+              if [ -n "$REQUESTED" ]; then
+                echo "::error::No such function in the repo: $name"
+                exit 1
+              fi
+              echo "Skipping $name: no longer in the repo"
+              continue
+            fi
+            flags=()
+            if [ "$(jq -r --arg n "$name" '.[] | select(.slug == $n) | .verify_jwt' <<< "$live")" = "false" ]; then
+              flags+=(--no-verify-jwt)
+            fi
+            echo "Deploying $name ${flags[*]}"
+            supabase functions deploy "$name" --project-ref "$PROJECT_REF" --use-api "${flags[@]}"
+          done
