@@ -3170,7 +3170,7 @@ function refreshSheetsCard() {
   const url = state.sheetsUrl;
   $('sheetsStatus').textContent = url ? 'Connected' : 'Not connected';
   $('sheetsConnectBtn').style.display = url ? 'none' : '';
-  $('sheetsOpenLink').style.display = url ? '' : 'none';
+  $('sheetsOpenLink').style.display = url ? 'block' : 'none';
   $('sheetsSyncNowBtn').style.display = url ? '' : 'none';
   $('sheetsDisconnectBtn').style.display = url ? '' : 'none';
   if (url) $('sheetsOpenLink').href = url;
