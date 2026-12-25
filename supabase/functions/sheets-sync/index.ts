@@ -437,12 +437,12 @@ async function ensureDashboardAndTabs(spreadsheetId: string, accessToken: string
       ...(totalsChartId != null ? [{ updateEmbeddedObjectPosition: {
         objectId: totalsChartId,
         newPosition: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 10, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-        fields: 'overlayPosition',
+        fields: 'anchorCell,widthPixels,heightPixels',
       } }] : []),
       ...(expenseChartId != null ? [{ updateEmbeddedObjectPosition: {
         objectId: expenseChartId,
         newPosition: { overlayPosition: { anchorCell: { sheetId: dashId, rowIndex: 27, columnIndex: 0 }, widthPixels: 480, heightPixels: 300 } },
-        fields: 'overlayPosition',
+        fields: 'anchorCell,widthPixels,heightPixels',
       } }] : []),
 
       { updateDimensionProperties: { range: { sheetId: dashId, dimension: 'COLUMNS', startIndex: 9, endIndex: 10 }, properties: { pixelSize: 70 }, fields: 'pixelSize' } },
